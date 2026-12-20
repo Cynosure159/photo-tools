@@ -95,6 +95,25 @@ def test_execute_cleanup_permanently_deletes_unmatched_files(tmp_path: Path) -> 
     assert result.failed == 0
 
 
+def test_execute_cleanup_can_exclude_unmatched_file(tmp_path: Path) -> None:
+    selected_dir, source_dir = _make_cleanup_directories(tmp_path)
+    (selected_dir / "IMG_0001.JPG").write_bytes(b"selected")
+    excluded_path = source_dir / "IMG_9999.ARW"
+    excluded_path.write_bytes(b"keep for now")
+
+    request = make_raw_cleanup_request(
+        selected_dir=selected_dir,
+        source_dir=source_dir,
+        delete_mode="permanent",
+    )
+    preview = generate_cleanup_preview(request)
+    result = execute_cleanup(request, preview, paths_to_process=set())
+
+    assert excluded_path.exists()
+    assert result.succeeded == 0
+    assert result.records[0].status == "排除"
+
+
 def make_raw_cleanup_request(
     *,
     selected_dir: Path,

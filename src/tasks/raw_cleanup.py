@@ -56,6 +56,7 @@ def generate_cleanup_preview(request: RawCleanupRequest) -> RawCleanupPreview:
 def execute_cleanup(
     request: RawCleanupRequest,
     preview: RawCleanupPreview,
+    paths_to_process: set[Path] | None = None,
 ) -> RawCleanupExecutionResult:
     execution_records: list[RawCleanupExecutionRecord] = []
     kept = 0
@@ -73,6 +74,16 @@ def execute_cleanup(
                 )
             )
             kept += 1
+            continue
+
+        if paths_to_process is not None and record.path not in paths_to_process:
+            execution_records.append(
+                RawCleanupExecutionRecord(
+                    path=record.path,
+                    status="排除",
+                    message="用户从本次执行中排除了该文件。",
+                )
+            )
             continue
 
         processed += 1

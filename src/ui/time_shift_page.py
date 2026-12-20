@@ -3,15 +3,17 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
@@ -30,6 +32,7 @@ from src.tasks.time_shift import (
     generate_preview,
 )
 from src.ui.dialogs import confirm_time_shift, show_info, show_warning
+from src.ui.workers import TaskWorker
 
 
 class TimeShiftPage(QWidget):
@@ -41,6 +44,8 @@ class TimeShiftPage(QWidget):
         self.preview_ready = False
         self.last_request: TimeShiftRequest | None = None
         self.preview_records: list[TimeShiftPreviewRecord] = []
+        self.task_thread: QThread | None = None
+        self.task_worker: TaskWorker | None = None
 
         root_layout = QVBoxLayout(self)
         root_layout.addWidget(self._build_intro())
@@ -161,6 +166,17 @@ class TimeShiftPage(QWidget):
         self.preview_summary_label.setWordWrap(True)
         preview_layout.addWidget(self.preview_summary_label)
 
+        filter_row = QHBoxLayout()
+        self.preview_filter_edit = QLineEdit()
+        self.preview_filter_edit.setPlaceholderText("搜索文件名或路径")
+        self.preview_filter_edit.textChanged.connect(self._apply_preview_filter)
+        self.preview_filter_status = QComboBox()
+        self.preview_filter_status.addItems(["全部状态", "待执行", "不可执行"])
+        self.preview_filter_status.currentTextChanged.connect(self._apply_preview_filter)
+        filter_row.addWidget(self.preview_filter_edit)
+        filter_row.addWidget(self.preview_filter_status)
+        preview_layout.addLayout(filter_row)
+
         self.preview_table = QTableWidget(0, 10)
         self.preview_table.setHorizontalHeaderLabels(
             [
@@ -180,6 +196,7 @@ class TimeShiftPage(QWidget):
         self.preview_table.verticalHeader().setVisible(False)
         self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.preview_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.preview_table.setSortingEnabled(True)
         preview_layout.addWidget(self.preview_table)
         layout.addWidget(preview_box, 3)
 
@@ -312,8 +329,17 @@ class TimeShiftPage(QWidget):
             show_warning(self, "未找到照片", "所选文件夹中没有可处理的照片文件。")
             return
 
+        self._set_busy(True, "状态：正在生成预览…")
+        self._start_task(
+            lambda: generate_preview(request),
+            lambda records: self._finish_time_preview(request, records),
+        )
+
+    def _finish_time_preview(
+        self, request: TimeShiftRequest, preview_records: list[TimeShiftPreviewRecord]
+    ) -> None:
         self.last_request = request
-        self.preview_records = generate_preview(request)
+        self.preview_records = preview_records
         self.preview_ready = True
         executable_count, blocked_count = self._preview_counts()
         self._populate_preview_table(self.preview_records)
@@ -324,7 +350,7 @@ class TimeShiftPage(QWidget):
         self.result_text.setPlainText(
             self._preview_result_text(executable_count, blocked_count)
         )
-        self._refresh_actions()
+        self._set_busy(False)
 
     def _execute(self) -> None:
         if not self.preview_ready or self.last_request is None:
@@ -351,16 +377,81 @@ class TimeShiftPage(QWidget):
             return
 
         self.status_label.setText("状态：执行中")
-        result = execute_time_shift(self.last_request, self.preview_records)
+        self._set_busy(True, "状态：正在执行…")
+        self._start_task(
+            lambda: execute_time_shift(self.last_request, self.preview_records),
+            self._finish_time_execution,
+        )
+
+    def _finish_time_execution(self, result) -> None:
         self.status_label.setText("状态：执行完成")
         self.result_text.setPlainText(self._execution_result_text(result))
+        self._reset_preview_state()
+        self.preview_table.setRowCount(0)
+        self.preview_summary_label.setText("执行完成。需要再次处理时，请重新生成预览。")
+        self._set_busy(False)
         show_info(
             self,
             "执行完成",
-            "时间修改已执行完成。成功 "
+            "成功 "
             f"{result.succeeded} 条，失败 {result.failed} 条，"
             f"跳过 {result.skipped} 条。",
         )
+
+    def _start_task(self, function, callback) -> None:
+        thread = QThread(self)
+        worker = TaskWorker(function)
+        worker.finished.connect(callback)
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(self._task_failed)
+        worker.failed.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(lambda: self._clear_task_refs(thread))
+        self.task_thread, self.task_worker = thread, worker
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        thread.start()
+
+    def _clear_task_refs(self, thread: QThread) -> None:
+        if self.task_thread is thread:
+            self.task_thread = None
+            self.task_worker = None
+
+    def _task_failed(self, message: str) -> None:
+        self._set_busy(False)
+        self._clear_preview("状态：任务失败")
+        show_warning(self, "任务失败", message)
+
+    def _set_busy(self, busy: bool, status: str | None = None) -> None:
+        buttons = (
+            self.select_files_button,
+            self.select_folder_button,
+            self.clear_input_button,
+            self.preview_button,
+            self.execute_button,
+        )
+        for button in buttons:
+            button.setEnabled(not busy)
+        if status:
+            self.status_label.setText(status)
+        if not busy:
+            self._refresh_actions()
+
+    def _apply_preview_filter(self) -> None:
+        query = self.preview_filter_edit.text().casefold()
+        status = self.preview_filter_status.currentText()
+        for row in range(self.preview_table.rowCount()):
+            values = [self.preview_table.item(row, col).text() for col in (0, 1, 8)]
+            matches_query = (
+                not query
+                or query in values[0].casefold()
+                or query in values[1].casefold()
+            )
+            visible = matches_query and (
+                status == "全部状态" or values[2] == status
+            )
+            self.preview_table.setRowHidden(row, not visible)
 
     def _build_request(self) -> TimeShiftRequest:
         return build_time_shift_request(
@@ -383,6 +474,8 @@ class TimeShiftPage(QWidget):
             for column_index, value in enumerate(self._record_to_row(record)):
                 item = QTableWidgetItem(value)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                if record.status == "不可执行":
+                    item.setForeground(Qt.GlobalColor.darkRed)
                 self.preview_table.setItem(row_index, column_index, item)
 
     def _preview_summary_text(
