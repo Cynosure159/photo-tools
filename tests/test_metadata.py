@@ -129,6 +129,36 @@ def test_missing_tiff_unreadable_readonly(tmp_path):
     assert plan(tiff, "modified").process_count == 1
 
 
+@pytest.mark.parametrize("month", [1, 7])
+def test_platform_file_times(tmp_path, month):
+    import sys
+
+    path = tmp_path / "时间样片.jpg"
+    sample(path)
+    original = path.read_bytes()
+    created = datetime(2024, month, 10, 10, 15, 20)
+    modified = created + timedelta(days=1)
+    if sys.platform == "win32":
+        photo_time.set_created_time(path, created)
+        assert path.stat().st_birthtime == created.timestamp()
+    os.utime(path, (modified.timestamp(), modified.timestamp()))
+    stamp = photo_time.birth(path)
+    preview = plan(path, "created", "modified")
+    creation, modification = preview.records[0].changes
+    assert modification.after == modified + timedelta(hours=1)
+    result = execute_time_shift(preview)
+    if sys.platform == "win32":
+        assert creation.after == created + timedelta(hours=1)
+        assert result.succeeded == 1
+        assert path.stat().st_birthtime == creation.after.timestamp()
+    else:
+        assert creation.state == State.SKIP and creation.after is None
+        assert result.count(State.PARTIAL) == 1
+        assert photo_time.birth(path) == stamp
+    assert path.stat().st_mtime == modification.after.timestamp()
+    assert path.read_bytes() == original
+
+
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="POSIX timezone simulation")
 def test_dst():
     old = os.environ.get("TZ")
