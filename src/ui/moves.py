@@ -18,6 +18,7 @@ class MovesPage(BatchPage):
             ("状态", lambda r: r.status),
             ("目标", lambda r: str(r.target or "")),
             ("原因", lambda r: r.message),
+            ("关联 XMP", lambda r: ", ".join(p.name for p in r.sidecars)),
             ("原路径", lambda r: str(r.path)),
         ]
 
@@ -25,7 +26,7 @@ class MovesPage(BatchPage):
         return (
             f"共 {p.total} 项 · {self.action} {p.process_count} 项 · "
             f"跳过 {p.skipped} · 待核对 {p.count(State.REVIEW)} "
-            f" {p.journal or p.request}"
+            f" · 手动保留 {p.count(State.EXCLUDED)} · 批次记录 {p.journal or p.request}"
         )
 
     def confirm(self, p):

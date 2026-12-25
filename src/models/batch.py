@@ -63,6 +63,7 @@ class Row:
 
 @dataclass(frozen=True, kw_only=True)
 class MoveRow(Row):
+    sidecars: tuple[Path, ...] = ()
     related: tuple[Path, ...] = ()
     identity: tuple[int, ...]
 

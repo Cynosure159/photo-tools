@@ -57,3 +57,52 @@ def test_archive_conflicts_and_missing(app, tmp_path):
     assert (out / "2021" / "02" / "03" / "ok.jpg").exists()
     assert execute_moves(restore_preview(result.journal)).succeeded == 1
     assert (src / "ok.jpg").exists()
+
+
+def test_sidecar_and_newname(app, tmp_path):
+    for name in ("a.NEF", "Photo_0001.ARW", "Photo_0001.xmp"):
+        (tmp_path / name).touch()
+    page = RenamePage()
+    page.source.setText(str(tmp_path))
+    page.generate()
+    settle(page)
+    assert page.plan.skipped == 1 and page.plan.records[1].sidecars
+    page.search.setText("Photo_0002.ARW")
+    assert page.proxy.rowCount() == 1
+    with pytest.raises(ValueError):
+        rename_preview(RenameRequest(tmp_path, "CON.", 1, 4))
+
+
+def test_date_replaced_and_review_excluded(tmp_path, monkeypatch, app):
+    from src.tasks.organize import ArchiveRequest, archive_preview
+    from src.ui.organize import ArchivePage
+
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    photo = src / "a.CR3"
+    photo.touch()
+    (src / "a.xmp").touch()
+
+    def read(paths, progress):
+        photo.write_bytes(b"new")
+        return {photo: {"DateTimeOriginal": "2020:01:01 02:03:04"}}
+
+    monkeypatch.setattr("src.infrastructure.photo_time.camera_metadata", read)
+    plan = archive_preview(ArchiveRequest(src, out))
+    assert not plan.process_count and plan.records[0].sidecars
+    assert str(out) in ArchivePage().describe(plan)
+    folder = out / "photos-batch"
+    folder.mkdir()
+    (folder / "moves.jsonl").touch()
+    with pytest.raises(ValueError):
+        archive_preview(ArchiveRequest(src, folder))
+
+
+def test_new_sidecar_blocks_move(tmp_path):
+    (tmp_path / "a.jpg").touch()
+    plan = rename_preview(RenameRequest(tmp_path, "img", 1, 2))
+    (tmp_path / "img01.XMP").touch()
+    assert execute_moves(plan).skipped == 1
+    assert (tmp_path / "a.jpg").exists()

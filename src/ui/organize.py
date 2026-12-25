@@ -74,6 +74,9 @@ class ArchivePage(MovesPage):
             "按拍摄时间移到 年/月/日 目录，缺失日期保留待核对，旁车文件留在原位。"
         )
 
+    def describe(self, p):
+        return f"归档目录 {p.request.destination} · " + super().describe(p)
+
     def request(self):
         return ArchiveRequest(
             directory(self.source),

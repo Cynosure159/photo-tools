@@ -14,8 +14,7 @@ def in_review(path):
 
 
 def files(directory, progress, recursive=False, exclude=()):
-    root = directory.resolve()
-    if any(in_review(p) for p in (root, *root.parents)):
+    if inside_review(directory):
         raise ValueError("待复核批次不参与扫描，请使用批次恢复")
     excluded = {identity(p)[:2] for p in exclude if p}
     paths = []
@@ -31,3 +30,26 @@ def files(directory, progress, recursive=False, exclude=()):
                     if identity(path)[:2] not in excluded and not in_review(path):
                         pending.append(path)
     return tuple(sorted(paths, key=lambda p: (p.name.casefold(), str(p))))
+
+
+def sidecar_index(paths):
+    from collections import defaultdict
+
+    index = defaultdict(list)
+    for p in paths:
+        if p.suffix.lower() == ".xmp":
+            index[p.parent, p.stem.casefold()].append(p)
+    return index
+
+
+def associated(path, index):
+    return tuple(
+        p
+        for key in (path.stem, path.name)
+        for p in index.get((path.parent, key.casefold()), ())
+    )
+
+
+def inside_review(path):
+    root = path.resolve()
+    return any(in_review(p) for p in (root, *root.parents))

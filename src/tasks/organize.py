@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from src.infrastructure.formats import is_supported_photo
-from src.infrastructure.scan import files, identity
+from src.infrastructure.scan import associated, files, identity, sidecar_index
 from src.models.batch import MoveRow, Plan, State
 from src.services.batch import Progress
 from src.services.moves import batch_name
@@ -18,10 +18,12 @@ class RenameRequest:
     recursive: bool = False
 
 
-def destination_plan(request, rows):
+def destination_plan(request, rows, progress):
+    sidecars = {}
     destinations = Counter(str(r.target).casefold() for r in rows if r.target)
 
     def checked(row):
+        progress.scan(len(rows), row.path)
         target = row.target
         if not target:
             return row
@@ -29,6 +31,12 @@ def destination_plan(request, rows):
             return replace(row, state=State.SKIP, message="路径不变")
         if target.exists() or destinations[str(target).casefold()] > 1:
             return replace(row, state=State.SKIP, message="目标重名，跳过")
+        if target.parent not in sidecars:
+            sidecars[target.parent] = sidecar_index(
+                target.parent.iterdir() if target.parent.exists() else []
+            )
+        if associated(target, sidecars[target.parent]):
+            return replace(row, state=State.SKIP, message="目标已有旁车，跳过")
         return row
 
     return Plan(
@@ -43,21 +51,34 @@ def rename_preview(request, progress=None):
     if any(c in request.prefix for c in '<>:"/\\|?*') or request.prefix.startswith("."):
         raise ValueError("前缀请使用可见的文件名字符，不含路径符号")
     rows = []
-    for path in files(request.source, progress, request.recursive):
+    paths = files(request.source, progress, request.recursive)
+    sidecars = sidecar_index(paths)
+    for path in paths:
         if not is_supported_photo(path):
             continue
         progress.scan(len(rows) + 1, path)
         number = str(request.start + len(rows)).zfill(request.width)
         name = request.prefix + number + path.suffix
         target = path.with_name(name)
-        if target.stem.upper() in {
-            f"{label}{i}" for label in ("COM", "LPT") for i in range(1, 10)
+        if target.name.split(".")[0].upper().rstrip() in {
+            "CON",
+            "AUX",
+            "PRN",
+            "NUL",
+            *(f"{label}{i}" for label in ("COM", "LPT") for i in range(1, 10)),
         }:
             raise ValueError("该前缀和序号产生 Windows 保留名称")
+        attached = associated(path, sidecars)
         rows.append(
-            MoveRow(path=path, target=target, identity=identity(path), message="重命名")
+            MoveRow(
+                path=path,
+                target=target,
+                identity=identity(path),
+                sidecars=attached,
+                message="重命名",
+            )
         )
-    return destination_plan(request, rows)
+    return destination_plan(request, rows, progress)
 
 
 @dataclass(frozen=True)
@@ -73,17 +94,18 @@ def archive_preview(request, progress=None):
 
     progress = progress or Progress()
     check_location(request.destination, request.source)
-    paths = [
-        p
-        for p in files(request.source, progress, request.recursive)
-        if is_supported_photo(p)
-    ]
+    entries = files(request.source, progress, request.recursive)
+    sidecars = sidecar_index(entries)
+    paths = [p for p in entries if is_supported_photo(p)]
+    stamps = {p: identity(p) for p in paths}
     metadata = camera_metadata(paths, progress)
     rows = []
     for i, path in enumerate(paths, 1):
         progress.scan(i, path)
         try:
-            stamp = identity(path)
+            stamp = stamps[path]
+            if identity(path) != stamp:
+                raise ValueError("文件已变化")
             info = read_photo_timestamps(path, external=metadata.get(path))
             if not info.taken_at:
                 raise ValueError(info.error or "缺少拍摄时间")
@@ -97,5 +119,5 @@ def archive_preview(request, progress=None):
             )
         except (ValueError, OSError) as exc:
             row = MoveRow(path=path, state=State.REVIEW, identity=(), message=str(exc))
-        rows.append(row)
-    return destination_plan(request, rows)
+        rows.append(replace(row, sidecars=associated(path, sidecars)))
+    return destination_plan(request, rows, progress)

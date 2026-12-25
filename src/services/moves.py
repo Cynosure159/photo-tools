@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from src.infrastructure.scan import identity
+from src.infrastructure.scan import associated, identity, inside_review, sidecar_index
 from src.models.batch import MovePlan, MoveRow, State
 from src.services.batch import Progress, execute
 
@@ -20,6 +20,8 @@ def nested(root, path):
 def check_location(root, *sources):
     if not root or not root.is_dir():
         raise ValueError("请选择已存在的待复核目录")
+    if inside_review(root):
+        raise ValueError("请选择待复核批次之外的目录")
     if any(nested(root, p) or nested(p, root) for p in sources):
         raise ValueError("待复核目录与扫描目录不可嵌套")
     if root.stat().st_dev != sources[0].stat().st_dev:
@@ -49,6 +51,7 @@ def execute_moves(plan, progress=None, check=None):
                 moved[Path(source)] = (Path(dest), tuple(stamp))
 
     failed = set()
+    sidecars = {}
 
     def move_one(row):
         for path in row.related:
@@ -67,6 +70,11 @@ def execute_moves(plan, progress=None, check=None):
                 return replace(row, state=State.REVIEW, message=reason)
         target = row.target
         target.parent.mkdir(parents=True, exist_ok=True)
+        if journal and isinstance(row, MoveRow):
+            if target.parent not in sidecars:
+                sidecars[target.parent] = sidecar_index(target.parent.iterdir())
+            if associated(target, sidecars[target.parent]):
+                return replace(row, state=State.SKIP, message="目标已有旁车")
         if target.exists():
             return replace(row, state=State.SKIP, message="目标冲突，未覆盖")
         if row.path.stat().st_dev != target.parent.stat().st_dev:

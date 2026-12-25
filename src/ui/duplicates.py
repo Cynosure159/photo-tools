@@ -28,8 +28,6 @@ class DuplicatesPage(MovesPage):
         )
 
     def describe(self, p):
+        groups = {r.original for r in p.records if r.state == State.READY}
         size = sum(r.size for r in p.records if r.state == State.READY)
-        return (
-            f"重复组 {p.count(State.KEEP)} · {size / 1e6:.2f} MB · "
-            + super().describe(p)
-        )
+        return f"重复组 {len(groups)} · {size / 1e6:.2f} MB · " + super().describe(p)

@@ -116,7 +116,9 @@ class ViewFilter(QSortFilterProxyModel):
     def filterAcceptsRow(self, i, parent):
         row = self.sourceModel().rows[i]
         return (not self.state or self.state == row.state) and (
-            not self.query or self.query in str(row.path).casefold()
+            not self.query
+            or self.query in str(row.path).casefold()
+            or bool(row.target and self.query in str(row.target).casefold())
         )
 
     def record(self, index):
