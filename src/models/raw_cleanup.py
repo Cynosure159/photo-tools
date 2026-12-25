@@ -1,7 +1,7 @@
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
-from src.models.batch import Plan, Row, State
+from src.models.batch import MovePlan, Row, State
 
 MODES = {"trash": "移动到回收站", "permanent": "永久删除", "review": "移到待复核目录"}
 
@@ -41,29 +41,12 @@ class CleanupRow(Row):
 
 
 @dataclass(frozen=True, kw_only=True)
-class CleanupPlan(Plan):
+class CleanupPlan(MovePlan):
     source_stems: frozenset[str] = frozenset()
     candidates: tuple = ()
     exports: tuple[Path, ...] = ()
     unknown: tuple[Path, ...] = ()
     missing: tuple[Path, ...] = ()
-
-    def select(self, paths, enabled):
-        result = super().select(paths, enabled)
-        if not self.request.with_xmp:
-            return result
-        kept = {r.path for r in result.records if r.state != State.READY}
-        return replace(
-            result,
-            records=tuple(
-                replace(r, state=State.KEEP, message="保留关联原片")
-                if r.related and kept.intersection(r.related)
-                else replace(r, state=State.READY, message="跟随整组移动")
-                if r.related and r.state == State.KEEP
-                else r
-                for r in result.records
-            ),
-        )
 
     @property
     def selected_count(self):
@@ -71,7 +54,7 @@ class CleanupPlan(Plan):
 
     @property
     def source_count(self):
-        return len(self.records)
+        return sum(not r.related for r in self.records)
 
     @property
     def keep_count(self):

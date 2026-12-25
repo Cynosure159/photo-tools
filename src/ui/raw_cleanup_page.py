@@ -150,7 +150,9 @@ class RawCleanupPage(BatchPage):
     def describe(self, p):
         size = sum(r.size for r in p.records if r.state is State.READY)
         return (
-            f"{'包含子目录' if p.request.recursive else '仅当前层'} · 原片 {p.total}"
+            f"{'包含子目录' if p.request.recursive else '仅当前层'}"
+            f" · 原片 {p.source_count}"
+            f" · 旁车 {p.total - p.source_count}"
             f" · 待核对 {p.count(State.REVIEW)}"
             f" · 原批匹配成片 {len(p.exports) - len(p.missing)}/{len(p.exports)}"
             f" · 未配 {len(p.missing)}"

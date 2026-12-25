@@ -148,3 +148,35 @@ def test_nested_alias(tmp_path):
                 delete_mode="trash",
             )
         )
+
+
+def test_recovery_exclusions_and_alias(tmp_path):
+    req = setup_batch(tmp_path)
+    result = execute_cleanup(generate_cleanup_preview(req))
+    undo = restore_preview(result.journal)
+    assert (
+        undo.select(
+            {next(r.path for r in undo.records if r.path.suffix == ".CR3")}, False
+        ).process_count
+        == 1
+    )
+    from src.infrastructure.scan import files
+    from src.services.batch import Progress
+
+    folder = result.journal.parent
+    alias = folder.with_name(folder.name.upper())
+    with pytest.raises(ValueError):
+        files((alias if alias.exists() else folder) / "cam", Progress())
+
+
+def test_resolved_review_root(tmp_path):
+    from dataclasses import replace
+
+    req = setup_batch(tmp_path)
+    link = tmp_path / "alias"
+    try:
+        link.symlink_to(req.source_dir / "cam", target_is_directory=True)
+    except OSError:
+        pytest.skip("directory links unavailable")
+    with pytest.raises(ValueError):
+        generate_cleanup_preview(replace(req, review=link))

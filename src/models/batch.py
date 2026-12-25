@@ -103,3 +103,25 @@ class Plan:
     @property
     def total(self):
         return len(self.records)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MovePlan(Plan):
+    def select(self, paths, enabled):
+        result = super().select(paths, enabled)
+        held = {
+            r.path
+            for r in result.records
+            if r.state in (State.EXCLUDED, State.REVIEW, State.SKIP)
+        }
+
+        def link(row):
+            if not row.related or row.state not in (State.READY, State.KEEP):
+                return row
+            if held.intersection(row.related):
+                return replace(row, state=State.KEEP, message="保留关联原片")
+            if row.state == State.KEEP:
+                return replace(row, state=State.READY, message="跟随整组移动")
+            return row
+
+        return replace(result, records=tuple(map(link, result.records)))

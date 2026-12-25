@@ -8,11 +8,14 @@ def identity(path):
 
 
 def in_review(path):
-    return path.name.startswith("photos-") and (path / "moves.jsonl").exists()
+    return (
+        path.name.casefold().startswith("photos-") and (path / "moves.jsonl").exists()
+    )
 
 
 def files(directory, progress, recursive=False, exclude=()):
-    if any(in_review(p) for p in (directory, *directory.parents)):
+    root = directory.resolve()
+    if any(in_review(p) for p in (root, *root.parents)):
         raise ValueError("待复核批次不参与扫描，请使用批次恢复")
     excluded = {identity(p)[:2] for p in exclude if p}
     paths = []

@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from src.infrastructure.scan import identity
-from src.models.batch import MoveRow, Plan, State
+from src.models.batch import MovePlan, MoveRow, State
 from src.services.batch import Progress, execute
 
 
@@ -13,6 +13,7 @@ def batch_name():
 
 
 def nested(root, path):
+    path = path.resolve()
     return any(parent.samefile(root) for parent in (path, *path.parents))
 
 
@@ -34,7 +35,7 @@ def execute_moves(plan, progress=None, check=None):
     if not journal:
         with plan.request.open(encoding="utf-8") as stream:
             for line in stream:
-                source, dest, stamp, _ = json.loads(line)
+                source, dest, stamp, *_ = json.loads(line)
                 if (
                     not Path(dest).exists()
                     and Path(source).is_file()
@@ -44,13 +45,17 @@ def execute_moves(plan, progress=None, check=None):
     if journal and journal.exists():
         with journal.open(encoding="utf-8") as stream:
             for line in stream:
-                source, dest, stamp, _ = json.loads(line)
+                source, dest, stamp, *_ = json.loads(line)
                 moved[Path(source)] = (Path(dest), tuple(stamp))
 
-    def move(row):
+    failed = set()
+
+    def move_one(row):
         for path in row.related:
             if path not in moved:
-                raise OSError("关联原片尚未移动")
+                if path in failed:
+                    raise OSError("关联原片尚未移动")
+                return replace(row, state=State.REVIEW, message="请重新预览关联原片")
             dest, stamp = moved[path]
             if identity(dest) != stamp:
                 raise OSError("关联原片已变化")
@@ -87,6 +92,13 @@ def execute_moves(plan, progress=None, check=None):
         moved[row.path] = (target, row.identity)
         return replace(row, state=State.OK, message="已移动")
 
+    def move(row):
+        try:
+            return move_one(row)
+        except OSError:
+            failed.add(row.path)
+            raise
+
     result = execute(plan, move, progress)
     return replace(
         result, notice=f"恢复记录 {journal}" if journal and result.succeeded else ""
@@ -100,16 +112,25 @@ def restore_preview(journal, progress=None):
     progress = progress or Progress()
     with journal.open(encoding="utf-8") as f:
         for i, line in enumerate(f, 1):
-            original, current, stamp, connections = json.loads(line)
+            original, current, stamp, *links = json.loads(line)
+            connections = links[0] if links else []
             target, path = Path(original), Path(current)
             progress.scan(i, path)
             state, message = State.READY, "移回原位"
-            if target.exists():
+            if (
+                target.exists()
+                and not path.exists()
+                and identity(target) == tuple(stamp)
+            ):
+                state, message = State.KEEP, "已恢复"
+            elif target.exists():
                 state, message = State.SKIP, "原位置冲突，未覆盖"
             elif not path.is_file() or identity(path) != tuple(stamp):
                 state, message = State.REVIEW, "文件不存在或已变化"
             by_original[target] = path
             related = tuple(by_original[Path(x)] for x in connections)
+            if not links and path.suffix.lower() == ".xmp":
+                state, message = State.REVIEW, "缺少旁车关联记录"
             if related and any(x in blocked for x in related):
                 state, message = State.SKIP, "关联原片无法恢复"
             if state != State.READY and not (
@@ -128,4 +149,4 @@ def restore_preview(journal, progress=None):
                     related=related,
                 )
             )
-    return Plan(request=journal, records=tuple(rows))
+    return MovePlan(request=journal, records=tuple(rows))
