@@ -1,121 +1,82 @@
 # photo-tools
 
-本项目是一个基于 Python + PyQt 的本地照片处理 GUI 工具。
+面向 macOS 和 Windows 的本地照片整理工具。校时、原片筛选、重复照片整理、批量重命名、日期归档和批次恢复均在本机完成。
 
-当前阶段目标：
+## 安装与启动
 
-- 建立项目基础设施
-- 统一 Python 运行环境
-- 搭建 GUI 骨架并跑通基础交互
-- 实现两个核心功能的真实扫描、预览与执行
-- 准备跨平台构建与持续集成能力
-
-## 运行约束
-
-Python 必须在项目根目录下的 `.venv` 虚拟环境中运行，不允许默认使用系统全局 Python。
-
-## 环境准备
-
-创建虚拟环境：
+使用 Python 3.12 在项目根目录创建独立环境。macOS 终端运行
 
 ```bash
-python3 -m venv .venv
-```
-
-激活虚拟环境：
-
-```bash
+python3.12 -m venv .venv
 source .venv/bin/activate
-```
-
-安装依赖：
-
-```bash
-pip install -r requirements.txt
-```
-
-代码检查：
-
-```bash
-ruff check .
-```
-
-运行测试：
-
-```bash
-pytest
-```
-
-本地构建应用：
-
-```bash
-python scripts/build_app.py
-```
-
-构建指定平台/架构的包：
-
-```bash
-python scripts/build_app.py --platform macos --arch arm64
-python scripts/build_app.py --platform macos --arch x86_64
-python scripts/build_app.py --platform windows --arch x86
-```
-
-约定：
-
-- 每次修改 Python 代码后，都需要在项目 `.venv` 中执行一次 `ruff check .`
-- 测试默认使用 `pytest`
-- 应用构建默认使用 `PyInstaller`
-- `ruff` 配置位于项目根目录的 [`pyproject.toml`](/Users/cy/Projects/photo-tools/pyproject.toml)
-
-## 启动项目
-
-```bash
+python -m pip install -r requirements.txt
 python -m src.app.main
 ```
 
-如果未激活项目 `.venv`，启动入口会直接报错并退出。
+Windows PowerShell 运行
 
-## 目录结构
-
-```text
-photo-tools/
-  AGENTS.md
-  README.md
-  requirements.txt
-  doc/
-  src/
-    app/
-    infrastructure/
-    models/
-    services/
-    tasks/
-    ui/
-  tests/
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m src.app.main
 ```
 
-## 当前状态
+## 使用方法
 
-当前已完成阶段 3 的时间修改功能：
+将目录拖入对应输入框，或点「浏览」选择目录。选择器记住上次浏览的位置。生成预览后，单击列头排序，按源路径、目标路径或状态筛选。选中行可看缩略图和详情，点「定位文件」在系统中查看。
 
-- 主窗口支持两个功能页签切换
-- 时间修改页已支持真实文件扫描、偏移预览、批量执行和结果统计
-- 原片筛选页已支持真实的成片/原片扫描、basename 匹配、预览统计、回收站移动与永久删除
+勾选代表本批执行，取消勾选代表本次保留。可见项按钮只改变当前筛选出的记录。**确认和执行覆盖整批所有勾选项**，隐藏行也包括在内。执行期间可浏览和停止，当前文件完成后暂停处理后续文件。结果可导出 CSV，重试预览只列失败字段和未处理项。跳过或待核对的文件需检查原因后重新预览。
 
-当前限制：
+### 校时
 
-- 创建时间写入目前仅在 Windows 上实现；macOS 会在预览中明确标记为不可写入
-- EXIF 拍摄时间写入目前支持 `jpg/jpeg/tif/tiff`
-- 原片筛选按照片文件类型扫描，V1 默认不将 `.xmp` 等 sidecar 文件作为强制保留对象
+- 手动选择提前或推迟，输入非负天、时、分、秒。选择参照照片后，以正确时刻减去参照照片的拍摄时间计算偏移。用「仅参照机身」限定到同一机型和序列号，或从预览选取目标机身。没有序列号时，取消该选项并通过「选择照片」明确限定文件组。
+- 默认只改 JPEG 的 DateTimeOriginal。数字化时间和图像修改时间分别按原值偏移。缺拍摄时间默认跳过，可选已有时间作为补写来源。文件修改时间可跟随拍摄时间或独立偏移。Windows 可选创建时间，macOS 仅显示创建时间。
+- 建议先指定空的副本目录。留空即原地修改，JPEG 写入会先生成同目录临时文件并回读，再替换原件。已有目标不覆盖。同名来源需选择其中一份。校时没有移动恢复记录。
+- 只改偏移会复用原读数。外部修改后点「重新读盘」。重试保留预览中的绝对目标时间，新建批次会重新读盘和计算偏移。
 
-持续集成与构建：
+### 核对成片
 
-- GitHub Actions 将执行 `ruff check .`
-- GitHub Actions 将执行 `pytest`
-- GitHub Actions 将验证 `macOS arm64`、`macOS x86_64` 和 `Windows x64` 构建
-- 本地默认按当前机器架构构建；你这台 macOS ARM 机器默认产出 `macOS arm64`
-- 构建产物默认输出到 `dist/<platform>-<arch>/`，中间产物输出到 `build/<platform>-<arch>/`
-- 应用包名固定为 `photo-tools.app` 或 `photo-tools.exe`，平台架构信息只保留在目录名和 CI artifact 名中
+1. 指定成片和原片目录。默认仅扫描当前层。递归时排除成片目录和带记录的待复核批次。无可识别成片或零匹配时禁止清理。
+2. 按不含扩展名的同名文件配对，忽略大小写。可明确去掉成片末尾的指定后缀，如 `-编辑`。下方反查列表可查看未匹配、未知格式和已匹配成片。同名 RAW 与 JPEG 均保留，跨目录重名候选默认全部保留。确认目录结构对应后可选「优先同相对目录配对」。
+3. 默认移入系统回收站。在访达废纸篓中选「放回」，或在 Windows 回收站中选「还原」。清空前仍占空间。永久删除须再次输入「永久删除」，无法恢复。回收站失败不会改为永久删除。
+4. 选择「移到待复核目录」可保留相对路径。目录需在同一磁盘，与输入目录互不嵌套。可选「随整组移动 XMP」。关联原片仍保留时旁车留在原位，删除模式不删除旁车。成片列表变化后重新预览并确认。
 
-后续待办：
+### 整理与恢复
 
-- 评估并逐步扩展更多照片格式的元数据读写支持；重点关注 `png/heic/arw/cr2/nef/dng` 等当前仅支持扫描、暂不支持 EXIF 拍摄时间写入的格式
+| 功能 | 处理规则 | 记录位置 |
+| --- | --- | --- |
+| 待复核 | 按预览移出原片，仍占空间 | 待复核目录下的 `photos-批次/moves.jsonl` |
+| 重复照片 | 按大小分组，分块比较全部内容。保留按文件名、路径排序的首份，移动前再次比较 | 同待复核 |
+| 批量重命名 | 按原文件名顺序添加前缀和定宽序号，保留扩展名。排除行不重新编号 | 源目录下的 `PhotoTools-History/批次.jsonl` |
+| 日期归档 | 按拍摄时间移到独立同盘目录的 `年/月/日` 下，缺拍摄时间保留待核对 | 同重命名 |
+
+在「批次恢复」打开对应 JSONL，核对原路径与当前路径后确认。重名、缺失或已变化的文件会跳过或待核对。保留记录文件，连续整理同一批照片时按操作相反顺序恢复。重命名、重复照片整理和归档会列出 XMP，旁车留在原位，可能需要在修图软件中重新关联。
+
+## 格式和限制
+
+格式列表以 [formats.py](src/infrastructure/formats.py) 为准。所有列出的格式均参与扫描和文件名匹配，可按文件系统支持情况修改文件时间。
+
+| 格式 | 读取拍摄时间与缩略图 | EXIF 写入 |
+| --- | --- | --- |
+| JPG、JPEG | Pillow | 支持三个时间字段 |
+| TIFF、TIF、PNG | 按文件内标签和 Pillow 解码能力 | 只读 |
+| HEIC、HEIF、RAW、ARW、CR2、CR3、NEF、DNG、RAF、ORF、RW2 | 逐文件尝试。校时和归档可借助 PATH 中的本地 ExifTool 批量读时间及机身，缩略图依赖 Pillow | 只读 |
+
+相机格式的识别不保证每个机型都能解码。应用不捆绑 ExifTool。系统回收站、时间精度和文件属性受磁盘格式及权限影响。副本输出需目标文件系统支持硬链接。移动恢复只记录本工具成功移动的文件，不替代原片备份。
+
+## 开发和打包
+
+在激活的项目 `.venv` 中运行
+
+```bash
+python -m pip install -r requirements-dev.txt -r requirements-build.txt
+ruff check .
+pytest
+python -m src.app.main --smoke-test
+python scripts/build_app.py
+```
+
+可在对应系统上指定 `--platform macos --arch arm64`、`--platform macos --arch x86_64` 或 `--platform windows --arch x64`。构建脚本启动产物，使用临时 JPEG 在校时和原片筛选页实际生成预览，退出成功后可从 `dist/<平台>-<架构>/` 取用 macOS 应用或完整 Windows 目录。
+
+[CI](.github/workflows/ci.yml) 在 macOS 和 Windows 运行离屏 Qt 测试及打包冒烟测试。用 `pytest -s tests/test_browsing.py` 测量一万条预载记录的显示、搜索和排序时间。架构与验收范围见[演进方案](doc/evolution.md)。
+

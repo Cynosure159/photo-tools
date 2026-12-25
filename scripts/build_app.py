@@ -128,7 +128,18 @@ def main() -> int:
         env=environment,
         check=False,
     )
-    return completed.returncode
+    if completed.returncode:
+        return completed.returncode
+    executable = (
+        dist_dir / "photo-tools.app" / "Contents" / "MacOS" / APP_NAME
+        if args.target_platform == "macos"
+        else dist_dir / APP_NAME / "photo-tools.exe"
+    )
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    smoke = subprocess.run(
+        [str(executable), "--smoke-test"], cwd=dist_dir, env=environment, timeout=60
+    )
+    return smoke.returncode
 
 
 if __name__ == "__main__":
