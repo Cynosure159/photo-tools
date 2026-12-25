@@ -1,166 +1,91 @@
-from __future__ import annotations
-
-from pathlib import Path
+from collections import defaultdict
+from dataclasses import replace
 
 from send2trash import send2trash
 
-from src.infrastructure.photo_time import scan_photo_files
-from src.models.raw_cleanup import (
-    RawCleanupExecutionRecord,
-    RawCleanupExecutionResult,
-    RawCleanupPreview,
-    RawCleanupPreviewRecord,
-    RawCleanupRequest,
-)
-
-DELETE_MODE_LABELS = {
-    "trash": "移动到回收站",
-    "permanent": "永久删除",
-}
+from src.infrastructure.photo_time import is_supported_photo
+from src.infrastructure.scan import files
+from src.models.batch import State
+from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
+from src.services.batch import Progress, execute
 
 
-def build_raw_cleanup_request(
-    *, selected_dir: Path, source_dir: Path, delete_mode: str
-) -> RawCleanupRequest:
-    return RawCleanupRequest(
-        selected_dir=selected_dir,
-        source_dir=source_dir,
-        delete_mode=delete_mode,
+def build_raw_cleanup_request(*, selected_dir, source_dir, delete_mode):
+    if delete_mode not in MODES or selected_dir.resolve() == source_dir.resolve():
+        raise ValueError("请选择不同的成片和原片目录及有效的清理方式")
+    return RawCleanupRequest(selected_dir, source_dir, delete_mode)
+
+
+def exports(request, progress):
+    paths = files(request.selected_dir, progress)
+    return tuple(p for p in paths if is_supported_photo(p)), tuple(
+        p for p in paths if not is_supported_photo(p)
     )
 
 
-def generate_cleanup_preview(request: RawCleanupRequest) -> RawCleanupPreview:
-    selected_files = scan_photo_files(request.selected_dir)
-    source_files = scan_photo_files(request.source_dir)
-    selected_stems = _build_selected_stems(selected_files)
-    records = tuple(
-        _build_preview_record(
-            path=path,
-            selected_stems=selected_stems,
-            delete_mode=request.delete_mode,
+def generate_cleanup_preview(request, progress=None):
+    progress = progress or Progress()
+    selected, unknown = exports(request, progress)
+    sources = [p for p in files(request.source_dir, progress) if is_supported_photo(p)]
+    by_stem = defaultdict(list)
+    for path in selected:
+        by_stem[path.stem.casefold()].append(path)
+    uncertain = {p.stem.casefold() for p in unknown}
+    stems = {p.stem.casefold() for p in sources}
+    missing = tuple(p for p in selected if p.stem.casefold() not in stems)
+    block = ""
+    if not selected:
+        block = "无可识别成片，禁止清理"
+    elif len(missing) == len(selected):
+        block = "零匹配，请检查目录、改名规则和子目录"
+    rows = []
+    for i, path in enumerate(sources, 1):
+        progress.scan(i, path)
+        key = path.stem.casefold()
+        matches = tuple(by_stem[key])
+        if matches:
+            state, message = State.KEEP, "同名"
+        elif key in uncertain:
+            state, message = State.REVIEW, "同名成片格式未知"
+        elif block:
+            state, message = State.REVIEW, block
+        else:
+            state, message = State.READY, "未匹配"
+        rows.append(
+            CleanupRow(
+                path=path,
+                state=state,
+                message=message,
+                matches=matches,
+                mode=request.delete_mode,
+                size=path.stat().st_size,
+            )
         )
-        for path in source_files
-    )
-    keep_count = _count_matched_records(records)
-    process_count = len(records) - keep_count
-
-    return RawCleanupPreview(
-        selected_count=len(selected_files),
-        source_count=len(source_files),
-        keep_count=keep_count,
-        process_count=process_count,
-        records=records,
+    return CleanupPlan(
+        request=request,
+        records=tuple(rows),
+        exports=selected,
+        unknown=unknown,
+        missing=missing,
+        notice=block,
     )
 
 
-def execute_cleanup(
-    request: RawCleanupRequest,
-    preview: RawCleanupPreview,
-    paths_to_process: set[Path] | None = None,
-) -> RawCleanupExecutionResult:
-    execution_records: list[RawCleanupExecutionRecord] = []
-    kept = 0
-    processed = 0
-    succeeded = 0
-    failed = 0
+def execute_cleanup(plan, progress=None):
+    progress = progress or Progress()
+    if plan.process_count and exports(plan.request, Progress(progress.emit)) != (
+        plan.exports,
+        plan.unknown,
+    ):
+        raise ValueError("成片已变化，请重新预览并确认")
 
-    for record in preview.records:
-        if record.matched:
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="保留",
-                    message=record.message,
-                )
-            )
-            kept += 1
-            continue
+    def remove(row):
+        if row.mode == "trash":
+            send2trash(str(row.path))
+        elif row.mode == "permanent":
+            row.path.unlink()
+        else:
+            raise ValueError("未知操作")
+        return replace(row, state=State.OK, message=MODES[row.mode])
 
-        if paths_to_process is not None and record.path not in paths_to_process:
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="排除",
-                    message="用户从本次执行中排除了该文件。",
-                )
-            )
-            continue
-
-        processed += 1
-        try:
-            _delete_path(record.path, request.delete_mode)
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="成功",
-                    message=f"已{record.planned_action}。",
-                )
-            )
-            succeeded += 1
-        except Exception as exc:  # pragma: no cover
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="失败",
-                    message=f"{record.planned_action}失败：{exc}",
-                )
-            )
-            failed += 1
-
-    return RawCleanupExecutionResult(
-        total=len(preview.records),
-        kept=kept,
-        processed=processed,
-        succeeded=succeeded,
-        failed=failed,
-        records=tuple(execution_records),
-    )
-
-
-def _build_preview_message(path: Path, matched: bool) -> str:
-    if matched:
-        return f"文件名主体 {path.stem} 已在成片目录中匹配。"
-    return f"文件名主体 {path.stem} 未在成片目录中匹配。"
-
-
-def _build_preview_record(
-    *,
-    path: Path,
-    selected_stems: set[str],
-    delete_mode: str,
-) -> RawCleanupPreviewRecord:
-    matched = path.stem.casefold() in selected_stems
-    planned_action = "保留" if matched else _delete_action_label(delete_mode)
-    return RawCleanupPreviewRecord(
-        path=path,
-        name=path.name,
-        stem=path.stem,
-        matched=matched,
-        planned_action=planned_action,
-        message=_build_preview_message(path, matched),
-    )
-
-
-def _build_selected_stems(paths: list[Path]) -> set[str]:
-    return {path.stem.casefold() for path in paths}
-
-
-def _count_matched_records(records: tuple[RawCleanupPreviewRecord, ...]) -> int:
-    return sum(record.matched for record in records)
-
-
-def _delete_action_label(delete_mode: str) -> str:
-    try:
-        return DELETE_MODE_LABELS[delete_mode]
-    except KeyError as exc:
-        raise ValueError(f"不支持的删除模式：{delete_mode}") from exc
-
-
-def _delete_path(path: Path, delete_mode: str) -> None:
-    if delete_mode == "trash":
-        send2trash(str(path))
-        return
-    if delete_mode == "permanent":
-        path.unlink()
-        return
-    raise ValueError(f"不支持的删除模式：{delete_mode}")
+    return execute(plan, remove, progress)

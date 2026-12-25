@@ -60,7 +60,7 @@ def test_execute_cleanup_trashes_unmatched_files(
     calls: list[str] = []
     monkeypatch.setattr("src.tasks.raw_cleanup.send2trash", calls.append)
 
-    result = execute_cleanup(request, preview)
+    result = execute_cleanup(preview)
 
     assert calls == [str(delete_path)]
     assert keep_path.exists()
@@ -85,7 +85,7 @@ def test_execute_cleanup_permanently_deletes_unmatched_files(tmp_path: Path) -> 
         delete_mode="permanent",
     )
     preview = generate_cleanup_preview(request)
-    result = execute_cleanup(request, preview)
+    result = execute_cleanup(preview)
 
     assert keep_path.exists()
     assert not delete_path.exists()
@@ -98,6 +98,7 @@ def test_execute_cleanup_permanently_deletes_unmatched_files(tmp_path: Path) -> 
 def test_execute_cleanup_can_exclude_unmatched_file(tmp_path: Path) -> None:
     selected_dir, source_dir = _make_cleanup_directories(tmp_path)
     (selected_dir / "IMG_0001.JPG").write_bytes(b"selected")
+    (source_dir / "IMG_0001.ARW").touch()
     excluded_path = source_dir / "IMG_9999.ARW"
     excluded_path.write_bytes(b"keep for now")
 
@@ -107,11 +108,11 @@ def test_execute_cleanup_can_exclude_unmatched_file(tmp_path: Path) -> None:
         delete_mode="permanent",
     )
     preview = generate_cleanup_preview(request)
-    result = execute_cleanup(request, preview, paths_to_process=set())
+    result = execute_cleanup(preview.select({excluded_path}, False))
 
     assert excluded_path.exists()
     assert result.succeeded == 0
-    assert result.records[0].status == "排除"
+    assert result.records[1].status == "本次保留"
 
 
 def make_raw_cleanup_request(

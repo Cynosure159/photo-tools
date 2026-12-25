@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QMessageBox, QWidget
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
 
 def show_info(parent: QWidget, title: str, message: str) -> None:
@@ -20,19 +21,21 @@ def confirm_time_shift(parent: QWidget, summary: str) -> bool:
     )
 
 
-def confirm_cleanup(parent: QWidget, summary: str, permanent_delete: bool) -> bool:
+def confirm_cleanup(
+    parent: QWidget, summary: str, permanent_delete: bool, count: int
+) -> bool:
     if permanent_delete:
-        warning = "你选择了永久删除模式。该操作不可恢复，且会直接删除文件，请再次确认。"
-        icon = QMessageBox.Icon.Warning
-    else:
-        warning = "你选择了移动到回收站模式。"
-        icon = QMessageBox.Icon.Question
-
+        dialog = QInputDialog(parent)
+        dialog.setWindowTitle("永久删除不可恢复")
+        dialog.setLabelText(f"{summary}\n请输入「永久删除」以确认，文件无法找回。")
+        dialog.setOkButtonText(f"永久删除 {count} 个文件")
+        dialog.setCancelButtonText("取消")
+        return bool(dialog.exec() and dialog.textValue() == "永久删除")
     return _confirm_dialog(
         parent=parent,
-        title="确认执行原片清理",
-        message=f"{warning}\n\n{summary}",
-        icon=icon,
+        title="确认移入回收站",
+        message=summary,
+        icon=QMessageBox.Icon.Question,
     )
 
 
@@ -45,6 +48,7 @@ def _confirm_dialog(
 ) -> bool:
     dialog = QMessageBox(parent)
     dialog.setWindowTitle(title)
+    dialog.setTextFormat(Qt.TextFormat.PlainText)
     dialog.setText(message)
     dialog.setIcon(icon)
     dialog.setStandardButtons(
