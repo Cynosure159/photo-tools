@@ -8,7 +8,7 @@ def identity(path):
 
 
 def files(directory, progress, recursive=False, exclude=()):
-    excluded = {p.resolve() for p in exclude if p}
+    excluded = {identity(p)[:2] for p in exclude if p}
     paths = []
     pending = [directory]
     while pending:
@@ -19,6 +19,6 @@ def files(directory, progress, recursive=False, exclude=()):
                     progress.scan(len(paths), entry.name)
                 elif recursive and entry.is_dir(follow_symlinks=False):
                     path = Path(entry.path)
-                    if path.resolve() not in excluded:
+                    if identity(path)[:2] not in excluded:
                         pending.append(path)
     return tuple(sorted(paths, key=lambda p: (p.name.casefold(), str(p))))

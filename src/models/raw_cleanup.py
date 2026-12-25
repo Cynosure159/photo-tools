@@ -42,6 +42,7 @@ class CleanupRow(Row):
 
 @dataclass(frozen=True, kw_only=True)
 class CleanupPlan(Plan):
+    candidates: tuple = ()
     exports: tuple[Path, ...] = ()
     unknown: tuple[Path, ...] = ()
     missing: tuple[Path, ...] = ()
@@ -73,7 +74,7 @@ class CleanupPlan(Plan):
 
     @property
     def keep_count(self):
-        return self.count(State.KEEP)
+        return sum(r.matched for r in self.records)
 
     @property
     def processed(self):

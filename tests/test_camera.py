@@ -155,3 +155,39 @@ def test_copy_exclusion_before_collision(tmp_path):
     plan = generate_preview(req, kept={paths[0]})
     assert plan.process_count == 1 and plan.records[1].status == "待执行"
     assert plan.select({paths[0]}, True).process_count == 0
+
+
+def test_selected_source_stays_selected(tmp_path, app):
+    from src.ui.time_shift_page import TimeShiftPage
+    from tests.conftest import settle
+
+    paths = []
+    for group in "AB":
+        p = tmp_path / group / "a.jpg"
+        p.parent.mkdir()
+        p.touch()
+        paths.append(p)
+    page = TimeShiftPage()
+    page.set_files(paths)
+    page.output.setText(str(tmp_path / "out"))
+    page.fields["taken"].setChecked(False)
+    page.fields["modified"].setChecked(True)
+    page.amounts[1].setValue(1)
+    page.generate()
+    settle(page)
+    page.select({paths[0]}, True)
+    page.amounts[1].setValue(2)
+    page.generate()
+    settle(page)
+    assert page.plan.process_count == 1 and page.plan.records[0].status == "待执行"
+
+
+def test_fill_day(tmp_path, app):
+    from src.ui.time_shift_page import TimeShiftPage
+
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (8, 8)).save(
+        path, exif=piexif.dump({"0th": {306: b"2020:01:02 23:30:05"}})
+    )
+    req = TimeShiftRequest((path,), None, timedelta(hours=1), ("taken",), fill="image")
+    assert "跨日 1 张" in TimeShiftPage().describe(generate_preview(req))

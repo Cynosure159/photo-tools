@@ -54,9 +54,10 @@ class RawCleanupPage(BatchPage):
 
     def inspect_export(self):
         path = self.unpaired.currentData()
-        rows = [r for r in self.plan.records if path in r.matches]
+        rows = [x for x, paths in self.plan.candidates if path in paths]
+        self.table.selectionModel().clear()
         self.show_row(None)
-        self.display(path, str(path) + "\n" + "\n".join(str(r.path) for r in rows))
+        self.display(path, str(path) + "\n" + "\n".join(str(r) for r in rows))
 
     def reset_sample(self):
         self.previous = ()
@@ -64,6 +65,9 @@ class RawCleanupPage(BatchPage):
 
     def convert(self):
         self.clear()
+        self.update_sample()
+
+    def update_sample(self):
         if self.previous:
             selected, stems = self.previous
             changes = conversions(selected, stems, self.suffix.text())
@@ -103,6 +107,7 @@ class RawCleanupPage(BatchPage):
         self.unpaired.clear()
         if p:
             self.previous = (p.exports, {key(r.path) for r in p.records})
+            self.update_sample()
             missing = set(p.missing)
             for group, paths in [
                 ("未匹配", p.missing),

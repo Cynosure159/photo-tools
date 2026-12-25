@@ -59,6 +59,7 @@ class TimeShiftPage(BatchPage):
         else:
             self.kept.update(affected)
         super().select(paths, enabled)
+        self.kept.update(r.path for r in self.plan.records if r.state == State.EXCLUDED)
 
     def bind(self, plan):
         if plan and plan.finished:
@@ -248,9 +249,9 @@ class TimeShiftPage(BatchPage):
                 if c.state is not State.READY:
                     continue
                 fields[c.field] = fields.get(c.field, 0) + 1
-                if c.before:
-                    times.append(c.before)
-                    crosses |= c.before.date() != c.after.date()
+                before = c.before or (c.after - p.request.offset)
+                times.append(before)
+                crosses |= before.date() != c.after.date()
             days += crosses
         span = f"{min(times)} 至 {max(times)} · 跨日 {days} 张" if times else ""
         shift = f"{'提前' if seconds < 0 else '推迟'} {hours} 时 {minute} 分 {sec} 秒"

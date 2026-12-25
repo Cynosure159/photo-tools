@@ -162,3 +162,26 @@ def test_nested_pairing_suffix_and_sidecars(app, tmp_path):
     assert "新增 1" in page.conversion.text()
     page.bind(paired)
     assert "未匹配" in page.unpaired.itemText(0)
+
+
+def test_export_identity_and_case(tmp_path):
+    source = tmp_path / "raw"
+    source.mkdir()
+    selected = source / "Exports"
+    selected.mkdir()
+    for name in ("a.jpg", "x-Edit.jpg"):
+        (selected / name).touch()
+    for name in ("x.ARW", "a.ARW", "x.JPG", "x.ARW.xmp"):
+        (source / name).touch()
+    alias = source / "exports"
+    request = build_raw_cleanup_request(
+        selected_dir=alias if alias.exists() else selected,
+        source_dir=source,
+        delete_mode="permanent",
+        recursive=True,
+        paired=True,
+        suffix="-edit",
+    )
+    plan = generate_cleanup_preview(request)
+    assert not plan.process_count and plan.total == 3
+    assert [r.name for r in plan.records if r.sidecars] == ["x.ARW"]

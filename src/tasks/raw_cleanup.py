@@ -46,7 +46,7 @@ def exports(request, progress):
 
 def key(path, suffix=""):
     stem = path.stem
-    return (stem.removesuffix(suffix) if suffix else stem).casefold()
+    return stem.casefold().removesuffix(suffix.casefold())
 
 
 def conversions(selected, stems, suffix):
@@ -59,6 +59,8 @@ def conversions(selected, stems, suffix):
 
 def generate_cleanup_preview(request, progress=None):
     progress = progress or Progress()
+    if request.selected_dir.samefile(request.source_dir):
+        raise ValueError("成片和原片目录相同")
     root = None
     if request.delete_mode == "review":
         check_location(request.review, request.source_dir, request.selected_dir)
@@ -69,17 +71,17 @@ def generate_cleanup_preview(request, progress=None):
     )
     sources = defaultdict(list)
     sidecars = defaultdict(list)
+    specific = defaultdict(list)
     for p in all_files:
         if is_supported_photo(p):
             sources[key(p)].append(p)
         elif p.suffix.lower() == ".xmp":
-            stem = (
-                key(p.with_suffix(""))
-                if is_supported_photo(p.with_suffix(""))
-                else key(p)
-            )
-            sidecars[p.parent, stem].append(p)
+            if is_supported_photo(p.with_suffix("")):
+                specific[p.parent, key(p)].append(p)
+            else:
+                sidecars[p.parent, key(p)].append(p)
     matches = defaultdict(list)
+    ambiguous = set()
     missing = []
     for p in selected:
         group = sources.get(key(p, request.suffix), [])
@@ -90,6 +92,8 @@ def generate_cleanup_preview(request, progress=None):
             group = [
                 x for x in group if x.parent.relative_to(request.source_dir) == relative
             ] or group
+        if len({x.parent for x in group}) > 1:
+            ambiguous.update(group)
         for x in group:
             matches[x].append(p)
     uncertain = {k for p in unknown for k in (key(p), key(p, request.suffix))}
@@ -109,7 +113,8 @@ def generate_cleanup_preview(request, progress=None):
         if paired:
             state = State.KEEP
             message = "同名或后缀匹配"
-            if len({x.parent for x in sources[stem] if matches[x]}) > 1:
+            if path in ambiguous:
+                state = State.REVIEW
                 message = "跨目录同名，全部保留待核对"
         elif stem in uncertain:
             state, message = State.REVIEW, "同名成片格式未知"
@@ -130,7 +135,10 @@ def generate_cleanup_preview(request, progress=None):
                 target=root / path.relative_to(request.source_dir) if root else None,
                 size=stamp[-1],
                 identity=stamp,
-                sidecars=tuple(sidecars[path.parent, stem]),
+                sidecars=tuple(
+                    sidecars[path.parent, stem]
+                    + specific[path.parent, path.name.casefold()]
+                ),
             )
         )
     if root and request.with_xmp:
@@ -155,6 +163,7 @@ def generate_cleanup_preview(request, progress=None):
         journal=root / "moves.jsonl" if root else None,
         request=request,
         records=tuple(rows),
+        candidates=tuple((r.path, r.matches) for r in rows if r.matches),
         exports=selected,
         unknown=unknown,
         missing=tuple(missing),
