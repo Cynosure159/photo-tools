@@ -12,14 +12,14 @@ def batch_name():
     return datetime.now().strftime("photos-%Y%m%d-%H%M%S-%f")
 
 
+def nested(root, path):
+    return any(parent.samefile(root) for parent in (path, *path.parents))
+
+
 def check_location(root, *sources):
     if not root or not root.is_dir():
         raise ValueError("请选择已存在的待复核目录")
-    if any(
-        root.resolve().is_relative_to(p.resolve())
-        or p.resolve().is_relative_to(root.resolve())
-        for p in sources
-    ):
+    if any(nested(root, p) or nested(p, root) for p in sources):
         raise ValueError("待复核目录与扫描目录不可嵌套")
     if root.stat().st_dev != sources[0].stat().st_dev:
         raise ValueError("请选择同一磁盘")
@@ -30,7 +30,30 @@ def execute_moves(plan, progress=None, check=None):
     if journal:
         journal.parent.mkdir(parents=True, exist_ok=True)
 
+    moved = {}
+    if not journal:
+        with plan.request.open(encoding="utf-8") as stream:
+            for line in stream:
+                source, dest, stamp, _ = json.loads(line)
+                if (
+                    not Path(dest).exists()
+                    and Path(source).is_file()
+                    and identity(Path(source)) == tuple(stamp)
+                ):
+                    moved[Path(dest)] = (Path(source), tuple(stamp))
+    if journal and journal.exists():
+        with journal.open(encoding="utf-8") as stream:
+            for line in stream:
+                source, dest, stamp, _ = json.loads(line)
+                moved[Path(source)] = (Path(dest), tuple(stamp))
+
     def move(row):
+        for path in row.related:
+            if path not in moved:
+                raise OSError("关联原片尚未移动")
+            dest, stamp = moved[path]
+            if identity(dest) != stamp:
+                raise OSError("关联原片已变化")
         if identity(row.path) != row.identity:
             return replace(row, state=State.REVIEW, message="文件已变化")
         if check:
@@ -45,18 +68,23 @@ def execute_moves(plan, progress=None, check=None):
             raise ValueError("目标跨磁盘")
         if journal:
             item = json.dumps(
-                [str(row.path), str(target), row.identity], ensure_ascii=False
+                [str(row.path), str(target), row.identity, list(map(str, row.related))],
+                ensure_ascii=False,
             )
-            with journal.open("a", encoding="utf-8") as log:
+            with journal.open("ab", buffering=0) as log:
+                position = log.tell()
                 row.path.rename(target)
                 try:
-                    log.write(item + "\n")
-                    log.flush()
+                    data = (item + "\n").encode()
+                    if log.write(data) != len(data):
+                        raise OSError("记录写入不完整")
                 except OSError:
                     target.rename(row.path)
+                    log.truncate(position)
                     raise
         else:
             row.path.rename(target)
+        moved[row.path] = (target, row.identity)
         return replace(row, state=State.OK, message="已移动")
 
     result = execute(plan, move, progress)
@@ -67,10 +95,12 @@ def execute_moves(plan, progress=None, check=None):
 
 def restore_preview(journal, progress=None):
     rows = []
+    by_original = {}
+    blocked = set()
     progress = progress or Progress()
     with journal.open(encoding="utf-8") as f:
         for i, line in enumerate(f, 1):
-            original, current, stamp = json.loads(line)
+            original, current, stamp, connections = json.loads(line)
             target, path = Path(original), Path(current)
             progress.scan(i, path)
             state, message = State.READY, "移回原位"
@@ -78,6 +108,16 @@ def restore_preview(journal, progress=None):
                 state, message = State.SKIP, "原位置冲突，未覆盖"
             elif not path.is_file() or identity(path) != tuple(stamp):
                 state, message = State.REVIEW, "文件不存在或已变化"
+            by_original[target] = path
+            related = tuple(by_original[Path(x)] for x in connections)
+            if related and any(x in blocked for x in related):
+                state, message = State.SKIP, "关联原片无法恢复"
+            if state != State.READY and not (
+                target.exists()
+                and not path.exists()
+                and identity(target) == tuple(stamp)
+            ):
+                blocked.add(path)
             rows.append(
                 MoveRow(
                     path=path,
@@ -85,6 +125,7 @@ def restore_preview(journal, progress=None):
                     state=state,
                     message=message,
                     identity=tuple(stamp),
+                    related=related,
                 )
             )
     return Plan(request=journal, records=tuple(rows))

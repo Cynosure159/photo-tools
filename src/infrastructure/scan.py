@@ -7,7 +7,13 @@ def identity(path):
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
+def in_review(path):
+    return path.name.startswith("photos-") and (path / "moves.jsonl").exists()
+
+
 def files(directory, progress, recursive=False, exclude=()):
+    if any(in_review(p) for p in (directory, *directory.parents)):
+        raise ValueError("待复核批次不参与扫描，请使用批次恢复")
     excluded = {identity(p)[:2] for p in exclude if p}
     paths = []
     pending = [directory]
@@ -19,6 +25,6 @@ def files(directory, progress, recursive=False, exclude=()):
                     progress.scan(len(paths), entry.name)
                 elif recursive and entry.is_dir(follow_symlinks=False):
                     path = Path(entry.path)
-                    if identity(path)[:2] not in excluded:
+                    if identity(path)[:2] not in excluded and not in_review(path):
                         pending.append(path)
     return tuple(sorted(paths, key=lambda p: (p.name.casefold(), str(p))))

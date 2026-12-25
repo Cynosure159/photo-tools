@@ -8,7 +8,7 @@ from src.infrastructure.scan import files, identity
 from src.models.batch import State
 from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
 from src.services.batch import Progress, execute
-from src.services.moves import batch_name, check_location, execute_moves
+from src.services.moves import batch_name, check_location, execute_moves, nested
 
 
 def build_raw_cleanup_request(
@@ -59,7 +59,7 @@ def conversions(selected, stems, suffix):
 
 def generate_cleanup_preview(request, progress=None):
     progress = progress or Progress()
-    if request.selected_dir.samefile(request.source_dir):
+    if nested(request.selected_dir, request.source_dir):
         raise ValueError("成片和原片目录相同")
     root = None
     if request.delete_mode == "review":
@@ -163,6 +163,7 @@ def generate_cleanup_preview(request, progress=None):
         journal=root / "moves.jsonl" if root else None,
         request=request,
         records=tuple(rows),
+        source_stems=frozenset(sources),
         candidates=tuple((r.path, r.matches) for r in rows if r.matches),
         exports=selected,
         unknown=unknown,
@@ -180,9 +181,20 @@ def execute_cleanup(plan, progress=None):
         raise ValueError("成片已变化，请重新预览并确认")
 
     if plan.journal:
+        remaining = {}
 
         def check(row):
-            if row.related and any(p.exists() for p in row.related):
+            if not row.related:
+                return
+            parent = row.path.parent
+            if parent not in remaining:
+                remaining[parent] = {
+                    s
+                    for p in parent.iterdir()
+                    if is_supported_photo(p)
+                    for s in (key(p), p.name.casefold())
+                }
+            if key(row.path) in remaining[parent]:
                 return "关联原片仍在原位置，保留旁车"
 
         return execute_moves(plan, progress, check)

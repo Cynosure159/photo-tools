@@ -59,6 +59,7 @@ class Row:
 
 @dataclass(frozen=True, kw_only=True)
 class MoveRow(Row):
+    related: tuple[Path, ...] = ()
     identity: tuple[int, ...]
 
 

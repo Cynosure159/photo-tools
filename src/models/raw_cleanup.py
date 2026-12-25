@@ -42,6 +42,7 @@ class CleanupRow(Row):
 
 @dataclass(frozen=True, kw_only=True)
 class CleanupPlan(Plan):
+    source_stems: frozenset[str] = frozenset()
     candidates: tuple = ()
     exports: tuple[Path, ...] = ()
     unknown: tuple[Path, ...] = ()

@@ -39,8 +39,8 @@ def test_move_group_restore(tmp_path):
     assert (plan.journal.parent / "cam" / "b.xmp").exists()
     b.write_bytes(b"new")
     undo = restore_preview(plan.journal)
-    assert undo.skipped == 1
-    assert execute_moves(undo).succeeded == 2
+    assert undo.skipped == 2
+    assert execute_moves(undo).succeeded == 1
     assert b.read_bytes() == b"new"
 
 
@@ -54,3 +54,97 @@ def test_group_failure_nested(tmp_path):
     (req.source_dir / "cam" / "b.jpg").write_bytes(b"new")
     assert execute_cleanup(plan).succeeded == 1
     assert (req.source_dir / "cam" / "b.xmp").exists()
+
+
+def test_review_not_rescanned(tmp_path):
+    from dataclasses import replace
+
+    req = setup_batch(tmp_path)
+    plan = generate_cleanup_preview(req)
+    execute_cleanup(plan)
+    assert not generate_cleanup_preview(
+        replace(req, source_dir=tmp_path, delete_mode="permanent", with_xmp=False)
+    ).process_count
+
+
+def test_xmp_retry_and_missing_dependency(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from src.services.batch import retry
+
+    req = setup_batch(tmp_path)
+    plan = generate_cleanup_preview(req)
+    original = Path.rename
+
+    def busy(path, target):
+        if path.suffix == ".CR3":
+            raise OSError("busy")
+        return original(path, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "rename", busy)
+        result = execute_cleanup(plan)
+    assert result.failed == 2
+    assert execute_cleanup(retry(result)).succeeded == 2
+    assert restore_preview(plan.journal).process_count == 3
+
+
+@pytest.mark.parametrize("change", ["renamed", "new"])
+def test_sidecar_group_changes(tmp_path, change):
+    req = setup_batch(tmp_path)
+    plan = generate_cleanup_preview(req)
+    cam = req.source_dir / "cam"
+    if change == "renamed":
+        (cam / "b.CR3").rename(cam / "other.CR3")
+    else:
+        (cam / "b.RAF").touch()
+    execute_cleanup(plan)
+    assert (cam / "b.xmp").exists()
+
+
+def test_short_write(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    req = setup_batch(tmp_path)
+    plan = generate_cleanup_preview(req)
+    original = Path.open
+
+    def limited(path, mode="r", **kwargs):
+        stream = original(path, mode, **kwargs)
+        if mode == "ab" and stream.tell():
+            write = stream.write
+            stream.write = lambda data: write(data[:3])
+        return stream
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "open", limited)
+        result = execute_cleanup(plan)
+    assert result.succeeded == 1
+    assert restore_preview(plan.journal).process_count == 1
+
+
+def test_recover_partial_batch(tmp_path):
+    req = setup_batch(tmp_path)
+    result = execute_cleanup(generate_cleanup_preview(req))
+    undo = restore_preview(result.journal)
+    xmp = next(r.path for r in undo.records if r.related)
+    assert execute_moves(undo.select({xmp}, False)).succeeded == 2
+    assert execute_moves(restore_preview(result.journal)).succeeded == 1
+
+
+def test_nested_alias(tmp_path):
+    from dataclasses import replace
+
+    req = setup_batch(tmp_path)
+    alias = tmp_path / "SOURCE"
+    if not alias.exists():
+        alias = req.source_dir
+    with pytest.raises(ValueError):
+        generate_cleanup_preview(
+            replace(
+                req,
+                selected_dir=alias,
+                source_dir=req.source_dir / "cam",
+                delete_mode="trash",
+            )
+        )

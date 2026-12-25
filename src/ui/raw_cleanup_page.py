@@ -106,7 +106,7 @@ class RawCleanupPage(BatchPage):
         super().bind(p)
         self.unpaired.clear()
         if p:
-            self.previous = (p.exports, {key(r.path) for r in p.records})
+            self.previous = (p.exports, p.source_stems)
             self.update_sample()
             missing = set(p.missing)
             for group, paths in [
