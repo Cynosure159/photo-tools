@@ -1,12 +1,11 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 
 from PyQt6.QtCore import Qt
 
 from src.infrastructure import photo_time
-from src.models.batch import Plan
-from src.models.time_shift import TimeRow, TimeShiftRequest
+from src.models.time_shift import Change, TimePlan, TimeRow, TimeShiftRequest
 from src.ui.time_shift_page import TimeShiftPage
 from tests.conftest import settle
 from tests.test_metadata import sample
@@ -17,14 +16,19 @@ def test_ten_thousand(app):
     page.resize(1280, 800)
     page.show()
     app.processEvents()
-    plan = Plan(
-        request=TimeShiftRequest(
-            (), None, timedelta(hours=1), ("taken", "modified", "created")
-        ),
-        records=tuple(
-            TimeRow(path=Path(f"/sample/image{i:05}.jpg")) for i in range(10000)
-        ),
+    request = TimeShiftRequest(
+        (), None, timedelta(hours=1), ("taken", "modified", "digitized")
     )
+
+    def record(i):
+        start = datetime(2024, 5, 1, 21) + timedelta(seconds=i)
+        changes = []
+        for index, field in enumerate(request.fields):
+            before = start + timedelta(minutes=index)
+            changes.append(Change(field, before, before + request.offset))
+        return TimeRow(path=Path(f"/sample/image{i:05}.jpg"), changes=tuple(changes))
+
+    plan = TimePlan(request=request, records=tuple(record(i) for i in range(10000)))
     a = perf_counter()
     page.bind(plan)
     app.processEvents()
@@ -40,6 +44,9 @@ def test_ten_thousand(app):
     app.processEvents()
     e = perf_counter()
     assert page.proxy.index(0, 0).data() == "image09999.jpg"
+    assert page.proxy.index(0, 3).data() == "2024-05-02 00:46:39"
+    assert "将修改 10000 张" in page.summary.text()
+    assert "跨日 2920 张" in page.summary.text()
     print(
         "10000 bind / filter / clear / sort ms",
         *[round(x * 1000, 1) for x in (b - a, c - b, d - c, e - d)],
