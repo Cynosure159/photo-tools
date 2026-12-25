@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import platform
 import shutil
+import subprocess
 import tempfile
 from ctypes import wintypes
 from dataclasses import dataclass
@@ -12,22 +14,8 @@ from pathlib import Path
 
 from PIL import Image
 
+from src.infrastructure.formats import CAMERA, EXIF_WRITABLE_EXTENSIONS, FORMATS
 from src.infrastructure.jpeg import FORMAT, edit_jpeg
-
-SUPPORTED_PHOTO_EXTENSIONS = {
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".heic",
-    ".tif",
-    ".tiff",
-    ".arw",
-    ".cr2",
-    ".nef",
-    ".dng",
-}
-
-EXIF_WRITABLE_EXTENSIONS = {".jpg", ".jpeg"}
 
 
 @dataclass(frozen=True)
@@ -38,19 +26,7 @@ class PhotoTimestamps:
     image_at: datetime | None = None
     digitized_at: datetime | None = None
     error: str = ""
-
-
-def is_supported_photo(path: Path) -> bool:
-    return path.suffix.lower() in SUPPORTED_PHOTO_EXTENSIONS
-
-
-def scan_photo_files(directory: Path) -> list[Path]:
-    photo_files = [
-        path
-        for path in directory.iterdir()
-        if path.is_file() and is_supported_photo(path)
-    ]
-    return sorted(photo_files, key=lambda item: item.name.lower())
+    camera: str = ""
 
 
 def _set_windows_creation_time(path: Path, value: int) -> None:
@@ -117,13 +93,19 @@ def parse(value):
         return None
 
 
-def read_photo_timestamps(path, exif=True):
+def read_photo_timestamps(path, exif=True, external=None):
     stat = path.stat()
     created = getattr(stat, "st_birthtime", None)
     attrs = (
         datetime.fromtimestamp(created) if created else None,
         datetime.fromtimestamp(stat.st_mtime),
     )
+    if external:
+        return PhotoTimestamps(
+            *attrs,
+            parse(external["DateTimeOriginal"]),
+            camera=camera_name(external.get("Model"), external.get("SerialNumber")),
+        )
     if not exif:
         return PhotoTimestamps(*attrs, None)
     try:
@@ -135,6 +117,7 @@ def read_photo_timestamps(path, exif=True):
                 parse(sub.get(36867)),
                 parse(info.get(306)),
                 parse(sub.get(36868)),
+                camera=camera_name(info.get(272), sub.get(42033)),
             )
     except Exception as exc:
         return PhotoTimestamps(*attrs, None, error=str(exc))
@@ -232,3 +215,33 @@ def write_photo(path, target, changes):
             os.link(temp, target)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def camera_name(model, serial):
+    return " ".join(str(x).strip() for x in (model, serial) if x)
+
+
+def camera_metadata(paths, progress):
+    candidates = [p for p in paths if FORMATS.get(p.suffix.lower()) == CAMERA]
+    result = {}
+    if not candidates or not (tool := shutil.which("exiftool")):
+        return result
+    for i in range(0, len(candidates), 32):
+        progress.scan(i, "读取相机信息")
+        chunk = candidates[i : i + 32]
+        try:
+            cmd = [
+                tool,
+                "-json",
+                "-DateTimeOriginal",
+                "-Model",
+                "-SerialNumber",
+                *map(str, chunk),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, timeout=30)
+            for item in json.loads(proc.stdout):
+                if "DateTimeOriginal" in item:
+                    result[Path(item["SourceFile"])] = item
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+    return result

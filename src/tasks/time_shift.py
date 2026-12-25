@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import timedelta
 
 from src.infrastructure import photo_time
+from src.infrastructure.formats import is_supported_photo
 from src.infrastructure.jpeg import TAGS
 from src.infrastructure.scan import files, identity
 from src.models.batch import Plan, State
@@ -24,6 +25,10 @@ def build_time_shift_request(
     extra=(),
     output=None,
     fill="",
+    reference=None,
+    correct=None,
+    body="",
+    follow=False,
 ):
     offset = timedelta(
         days=offset_days,
@@ -43,7 +48,9 @@ def build_time_shift_request(
         )
         + extra
     )
-    if not fields or not offset:
+    if not fields or (
+        not offset and not reference and not (follow and fields == ("modified",))
+    ):
         raise ValueError("请勾选字段并设置非零偏移")
     return TimeShiftRequest(
         tuple(dict.fromkeys(selected_files)),
@@ -52,11 +59,22 @@ def build_time_shift_request(
         fields,
         output,
         fill,
+        reference,
+        correct,
+        body,
+        follow,
     )
 
 
 def change(t, key, req, path):
     before = getattr(t, key + "_at")
+    if key == "modified" and req.follow:
+        if not t.taken_at:
+            return Change(key, before, None, State.SKIP, "缺少拍摄时间，待核对")
+        after = t.taken_at
+        if "taken" in req.fields and photo_time.supports_taken_time_write(path):
+            after += req.offset
+        return Change(key, before, after, reason="跟随拍摄时间")
     source = before
     reason = ""
     if key == "taken" and before is None and req.fill and not t.error:
@@ -82,12 +100,38 @@ def generate_preview(request, progress=None, cache=None):
     paths = (
         tuple(cache)
         or request.paths
-        or tuple(
-            p
-            for p in files(request.directory, progress)
-            if photo_time.is_supported_photo(p)
-        )
+        or tuple(p for p in files(request.directory, progress) if is_supported_photo(p))
     )
+    need_exif = bool(
+        TAGS.keys() & set(request.fields)
+        or request.body
+        or request.follow
+        or request.reference
+    )
+    extra = [request.reference] if request.reference else []
+    external = (
+        photo_time.camera_metadata(
+            [p for p in paths if p not in cache] + extra, progress
+        )
+        if need_exif
+        else {}
+    )
+    if request.reference:
+        ref = photo_time.read_photo_timestamps(
+            request.reference, external=external.get(request.reference)
+        )
+        if not ref.taken_at:
+            raise ValueError("参照照片缺少拍摄时间")
+        offset = request.correct - ref.taken_at
+        if not offset and not request.follow:
+            raise ValueError("参照偏移为零")
+        if request.body == "@reference" and not ref.camera:
+            raise ValueError("参照照片缺少机身信息，请指定文件组")
+        request = replace(
+            request,
+            offset=offset,
+            body=ref.camera if request.body == "@reference" else request.body,
+        )
     names = Counter(p.name.casefold() for p in paths)
     records = []
     for i, path in enumerate(paths, 1):
@@ -101,8 +145,19 @@ def generate_preview(request, progress=None, cache=None):
             else:
                 stamp = identity(path)
                 t = photo_time.read_photo_timestamps(
-                    path, exif=bool(TAGS.keys() & set(request.fields))
+                    path, exif=need_exif, external=external.get(path)
                 )
+            if request.body and request.body != t.camera:
+                records.append(
+                    TimeRow(
+                        path=path,
+                        timestamps=t,
+                        stamp=stamp,
+                        state=State.KEEP,
+                        message="不属于指定机身",
+                    )
+                )
+                continue
             changes = tuple(change(t, key, request, path) for key in request.fields)
             ready = any(c.state == State.READY for c in changes)
             row = TimeRow(
@@ -145,6 +200,8 @@ def apply_changes(row):
         try:
             if error and (c.field in TAGS or (row.target and not copied)):
                 raise OSError(error)
+            if c.field == "modified" and c.reason == "跟随拍摄时间" and error:
+                raise OSError("拍摄时间写入失败")
             if c.field == "modified":
                 photo_time.set_modified_time(path, c.after)
             if c.field == "created":
@@ -182,7 +239,7 @@ def retry_time(plan):
         if row.state not in (State.FAILED, State.PENDING, State.PARTIAL):
             continue
         todo = tuple(
-            replace(c, state=State.READY, reason="")
+            replace(c, state=State.READY)
             for c in row.changes
             if c.state in (State.FAILED, State.READY)
         )

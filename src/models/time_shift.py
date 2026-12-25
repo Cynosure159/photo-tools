@@ -21,6 +21,10 @@ class TimeShiftRequest:
     fields: tuple[str, ...]
     output: Path | None = None
     fill: str = ""
+    reference: Path | None = None
+    correct: datetime | None = None
+    body: str = ""
+    follow: bool = False
 
 
 @dataclass(frozen=True)

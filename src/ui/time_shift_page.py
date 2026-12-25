@@ -1,10 +1,19 @@
 from functools import partial
 from pathlib import Path
 
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QLabel, QSpinBox
+from PyQt6.QtCore import QDateTime
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDateTimeEdit,
+    QFileDialog,
+    QLabel,
+    QLineEdit,
+    QSpinBox,
+)
 
+from src.infrastructure.formats import file_filter
 from src.infrastructure.photo_time import (
-    SUPPORTED_PHOTO_EXTENSIONS,
     supports_created_time_write,
 )
 from src.models.time_shift import NAMES
@@ -85,6 +94,38 @@ class TimeShiftPage(BatchPage):
             spin.valueChanged.connect(self.offset_changed)
             self.amounts.append(spin)
         self.form.addRow("整体偏移", line(self.direction, *self.amounts))
+        self.reference = QLineEdit()
+        self.reference.setPlaceholderText("留空时使用手动偏移")
+        self.reference.textChanged.connect(self.clear)
+        self.correct = QDateTimeEdit(QDateTime.currentDateTime())
+        self.correct.setDisplayFormat("yyyy-MM-dd HH:mm:ss")
+        self.correct.dateTimeChanged.connect(self.clear)
+        self.form.addRow(
+            "参照校时",
+            line(
+                self.reference,
+                button("选参照…", self.choose_ref),
+                QLabel("正确时刻"),
+                self.correct,
+            ),
+        )
+        self.body = QLineEdit()
+        self.body.setPlaceholderText("指定机型和序列号，缺序列号时按机型分组")
+        self.body.textChanged.connect(self.clear)
+        self.same = QCheckBox("仅参照机身")
+        self.same.setChecked(True)
+        self.same.toggled.connect(self.clear)
+        self.follow = QCheckBox("文件修改时间跟随拍摄时间")
+        self.follow.toggled.connect(self.clear)
+        self.form.addRow(
+            "限定机身",
+            line(
+                self.body,
+                button("使用所选机身", self.pick_body),
+                self.same,
+                self.follow,
+            ),
+        )
         self.fields = {k: QCheckBox(v) for k, v in NAMES.items()}
         self.fields["taken"].setChecked(True)
         if not supports_created_time_write():
@@ -102,16 +143,26 @@ class TimeShiftPage(BatchPage):
         self.output = self.folder("副本目录（留空原地修改）")
         self.warning.setText("仅 JPEG 支持 EXIF 写入。原地修改会替换原件。")
 
+    def choose_ref(self):
+        name, _ = QFileDialog.getOpenFileName(self, "参照照片", "", file_filter())
+        if name:
+            self.reference.setText(name)
+
+    def pick_body(self):
+        index = self.table.currentIndex()
+        if index.isValid():
+            t = self.proxy.record(index).timestamps
+            if t and t.camera:
+                self.same.setChecked(False)
+                self.body.setText(t.camera)
+
     def set_files(self, paths):
         self.paths = tuple(paths)
         self.file_count.setText(f"已选 {len(paths)} 张" if paths else "使用目录")
         self.clear()
 
     def choose_files(self):
-        patterns = " ".join("*" + x for x in sorted(SUPPORTED_PHOTO_EXTENSIONS))
-        names, _ = QFileDialog.getOpenFileNames(
-            self, "选择照片", "", f"照片 ({patterns})"
-        )
+        names, _ = QFileDialog.getOpenFileNames(self, "选择照片", "", file_filter())
         if names:
             self.set_files(list(map(Path, names)))
 
@@ -121,7 +172,16 @@ class TimeShiftPage(BatchPage):
             for s in self.amounts
         ]
         active = {k for k, box in self.fields.items() if box.isChecked()}
+        if self.follow.isChecked():
+            active.add("modified")
+        ref = Path(self.reference.text()) if self.reference.text() else None
         return build_time_shift_request(
+            reference=ref,
+            correct=self.correct.dateTime().toPyDateTime().replace(microsecond=0),
+            body="@reference"
+            if ref and self.same.isChecked()
+            else self.body.text().strip(),
+            follow=self.follow.isChecked(),
             selected_files=self.paths,
             selected_directory=None if self.paths else directory(self.source),
             offset_days=days,
@@ -146,10 +206,29 @@ class TimeShiftPage(BatchPage):
                         lambda r, k=key, a=after: str(r.value(k, a) or "—"),
                     )
                 )
-        return cols + [("说明", lambda r: r.message), ("路径", lambda r: str(r.path))]
+        return cols + [
+            ("机身", lambda r: r.timestamps.camera if r.timestamps else ""),
+            ("说明", lambda r: r.message),
+            ("路径", lambda r: str(r.path)),
+        ]
 
     def describe(self, p):
+        seconds = int(p.request.offset.total_seconds())
+        minutes, sec = divmod(abs(seconds), 60)
+        hours, minute = divmod(minutes, 60)
+        values = [
+            r.changes[0]
+            for r in p.records
+            if r.editable and r.changes and r.changes[0].before and r.changes[0].after
+        ]
+        span = ""
+        if values:
+            times = [c.before for c in values]
+            days = sum(c.before.date() != c.after.date() for c in values)
+            span = f"{min(times)} 至 {max(times)} · 跨日 {days} 张"
         return (
+            f"{'提前' if seconds < 0 else '推迟'} {hours} 时 {minute} 分 {sec} 秒 "
+            f"· {p.request.body or '文件组'} · {span} · "
             f"共 {p.total} 张 · 将修改 {p.process_count} 张 · "
             f"{', '.join(NAMES[k] for k in p.request.fields)}"
             f" · {p.request.output or '原地修改'}"

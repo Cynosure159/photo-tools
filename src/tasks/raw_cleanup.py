@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from send2trash import send2trash
 
-from src.infrastructure.photo_time import is_supported_photo
+from src.infrastructure.formats import is_supported_photo
 from src.infrastructure.scan import files, identity
 from src.models.batch import State
 from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
