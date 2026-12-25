@@ -23,7 +23,6 @@ def destination_plan(request, rows, progress):
     destinations = Counter(str(r.target).casefold() for r in rows if r.target)
 
     def checked(row):
-        progress.scan(len(rows), row.path)
         target = row.target
         if not target:
             return row
@@ -39,9 +38,18 @@ def destination_plan(request, rows, progress):
             return replace(row, state=State.SKIP, message="目标已有旁车，跳过")
         return row
 
+    records = []
+    for row in rows:
+        progress.scan(len(rows), row.path)
+        try:
+            records.append(checked(row))
+        except OSError as exc:
+            records.append(replace(row, state=State.REVIEW, message=str(exc)))
+    if progress.stop.is_set():
+        raise InterruptedError("已停止预览")
     return Plan(
         request=request,
-        records=tuple(map(checked, rows)),
+        records=tuple(records),
         journal=request.source / "PhotoTools-History" / (batch_name() + ".jsonl"),
     )
 
@@ -69,11 +77,25 @@ def rename_preview(request, progress=None):
         }:
             raise ValueError("该前缀和序号产生 Windows 保留名称")
         attached = associated(path, sidecars)
+        try:
+            stamp = identity(path)
+        except OSError as exc:
+            rows.append(
+                MoveRow(
+                    path=path,
+                    target=target,
+                    state=State.REVIEW,
+                    identity=(),
+                    sidecars=attached,
+                    message=str(exc),
+                )
+            )
+            continue
         rows.append(
             MoveRow(
                 path=path,
                 target=target,
-                identity=identity(path),
+                identity=stamp,
                 sidecars=attached,
                 message="重命名",
             )
@@ -97,10 +119,24 @@ def archive_preview(request, progress=None):
     entries = files(request.source, progress, request.recursive)
     sidecars = sidecar_index(entries)
     paths = [p for p in entries if is_supported_photo(p)]
-    stamps = {p: identity(p) for p in paths}
-    metadata = camera_metadata(paths, progress)
+    stamps = {}
     rows = []
     for i, path in enumerate(paths, 1):
+        progress.scan(i, path)
+        try:
+            stamps[path] = identity(path)
+        except OSError as exc:
+            rows.append(
+                MoveRow(
+                    path=path,
+                    state=State.REVIEW,
+                    identity=(),
+                    sidecars=associated(path, sidecars),
+                    message=str(exc),
+                )
+            )
+    metadata = camera_metadata(stamps, progress)
+    for i, path in enumerate(stamps, 1):
         progress.scan(i, path)
         try:
             stamp = stamps[path]

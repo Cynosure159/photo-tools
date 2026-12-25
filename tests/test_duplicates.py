@@ -38,6 +38,7 @@ def test_equal_size_changed_and_unreadable(tmp_path, monkeypatch):
     out.mkdir()
     for x in "abc":
         (src / f"{x}.jpg").write_bytes(b"same")
+    (src / "a.xmp").touch()
     (src / "c.xmp").touch()
     original = Path.open
 
@@ -50,9 +51,39 @@ def test_equal_size_changed_and_unreadable(tmp_path, monkeypatch):
         m.setattr(Path, "open", denied)
         plan = duplicate_preview(DuplicateRequest(src, out))
     assert plan.process_count == 1 and plan.records[0].name == "a.jpg"
+    assert plan.records[0].sidecars == (src / "a.xmp",)
     assert plan.records[-1].sidecars == (src / "c.xmp",)
     changed = src / "c.jpg"
     stamp = changed.stat()
     changed.write_bytes(b"diff")
     os.utime(changed, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert not move_duplicates(plan).succeeded and changed.exists()
+
+
+def test_group_reads_and_retry(tmp_path, monkeypatch, app):
+    from pathlib import Path
+
+    from src.services.batch import Progress, retry
+    from src.ui.duplicates import DuplicatesPage
+
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    for n in range(32):
+        (src / f"{n}.tif").write_bytes(bytes([n]))
+    (src / "copy.tif").write_bytes(bytes([0]))
+    original = Path.open
+    calls = []
+
+    def read(path, *args, **kwargs):
+        calls.append(path)
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "open", read)
+        plan = duplicate_preview(DuplicateRequest(src, out))
+    assert len(calls) == 33
+    stop = Progress()
+    stop.stop.set()
+    assert "重复组 1" in DuplicatesPage().describe(retry(move_duplicates(plan, stop)))

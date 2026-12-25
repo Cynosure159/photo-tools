@@ -275,6 +275,9 @@ class BatchPage(QWidget):
         job, self.job = self.job, None
         job.wait()
         job.deleteLater()
+        if job.progress.stop.is_set() and job.result and not job.result.finished:
+            job.result = None
+            job.error = "已停止预览"
         self.bind(job.result)
         if job.error:
             self.summary.setText(job.error)

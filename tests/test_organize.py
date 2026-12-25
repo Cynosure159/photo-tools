@@ -106,3 +106,51 @@ def test_new_sidecar_blocks_move(tmp_path):
     (tmp_path / "img01.XMP").touch()
     assert execute_moves(plan).skipped == 1
     assert (tmp_path / "a.jpg").exists()
+
+
+def test_stop_last_check(tmp_path, monkeypatch):
+    from src.services.batch import Progress
+    from src.tasks import organize
+
+    progress = Progress()
+    (tmp_path / "x.jpg").touch()
+    original = organize.sidecar_index
+
+    def scan(paths):
+        result = original(paths)
+        if not isinstance(paths, tuple):
+            progress.stop.set()
+        return result
+
+    monkeypatch.setattr(organize, "sidecar_index", scan)
+    with pytest.raises(InterruptedError):
+        rename_preview(RenameRequest(tmp_path, "img", 1, 2), progress)
+
+
+def test_archive_individual_errors(tmp_path, monkeypatch):
+    from datetime import datetime
+
+    from src.infrastructure import photo_time
+    from src.models.batch import State
+    from src.tasks import organize
+    from tests.test_metadata import sample
+
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    (out / "2021" / "02").mkdir(parents=True)
+    (out / "2021" / "02" / "03").touch()
+    for name in "abc":
+        sample(src / f"{name}.jpg")
+    photo_time.write_photo(
+        src / "c.jpg", src / "c.jpg", {"taken": datetime(2024, 1, 1)}
+    )
+    original = organize.files
+
+    def scan(*args):
+        result = original(*args)
+        (src / "a.jpg").unlink()
+        return result
+
+    monkeypatch.setattr(organize, "files", scan)
+    plan = organize.archive_preview(organize.ArchiveRequest(src, out))
+    assert plan.count(State.REVIEW) == 2 and plan.process_count == 1

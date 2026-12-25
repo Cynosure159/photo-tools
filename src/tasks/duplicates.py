@@ -47,7 +47,19 @@ def duplicate_preview(request, progress=None):
     sidecars = sidecar_index(paths)
     for path in paths:
         if is_supported_photo(path):
-            stamps[path] = identity(path)
+            try:
+                stamps[path] = identity(path)
+            except OSError as exc:
+                rows.append(
+                    DuplicateRow(
+                        path=path,
+                        state=State.REVIEW,
+                        identity=(),
+                        message=str(exc),
+                        sidecars=associated(path, sidecars),
+                    )
+                )
+                continue
             sizes[stamps[path][-1]].append(path)
     for size, paths in sizes.items():
         if len(paths) < 2:
@@ -69,6 +81,7 @@ def duplicate_preview(request, progress=None):
                             path=path,
                             state=State.REVIEW,
                             message=str(exc),
+                            sidecars=associated(path, sidecars),
                             identity=stamps[path],
                         )
                     )
