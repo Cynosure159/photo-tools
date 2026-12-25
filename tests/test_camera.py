@@ -56,6 +56,50 @@ def test_camera_formats(tmp_path):
     assert all(r.changes[0].after and not r.changes[1].after for r in plan.records)
 
 
+def test_follow_selected_raw_in_mixed_directory(tmp_path, monkeypatch, app):
+    from PyQt6.QtWidgets import QFileDialog
+
+    from src.models.batch import State
+    from src.ui.time_shift_page import TimeShiftPage
+    from tests.conftest import settle
+    from tests.test_metadata import sample
+
+    raw, jpeg, missing = (tmp_path / name for name in ("a.CR3", "a.jpg", "b.NEF"))
+    raw.touch()
+    missing.touch()
+    sample(jpeg)
+    monkeypatch.setattr(
+        "src.infrastructure.photo_time.camera_metadata",
+        lambda paths, progress: {raw: {"DateTimeOriginal": "2024:01:03 01:02:03"}},
+    )
+    page = TimeShiftPage()
+    page.source.setText(str(tmp_path))
+    page.fields["taken"].setChecked(False)
+    page.follow.setChecked(True)
+    page.generate()
+    settle(page)
+    assert {r.path: r.state for r in page.plan.records} == {
+        raw: State.READY,
+        jpeg: State.READY,
+        missing: State.REVIEW,
+    }
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *args: ([str(raw)], ""))
+    page.choose_files()
+    assert page.plan is None and not page.run_button.isEnabled()
+    page.generate()
+    settle(page)
+    assert [r.path for r in page.plan.records] == [raw]
+    assert page.plan.request.fields == ("modified",)
+    assert page.plan.records[0].changes[0].after == datetime(2024, 1, 3, 1, 2, 3)
+    untouched = {p: p.stat().st_mtime_ns for p in (jpeg, missing)}
+    assert execute_time_shift(page.plan).succeeded == 1
+    assert read_photo_timestamps(raw, exif=False).modified_at == datetime(
+        2024, 1, 3, 1, 2, 3
+    )
+    assert {p: p.stat().st_mtime_ns for p in untouched} == untouched
+
+
 def test_repeat_error_follow(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
