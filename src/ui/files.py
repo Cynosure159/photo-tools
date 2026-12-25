@@ -1,12 +1,15 @@
+import base64
+import io
 import sys
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from PyQt6.QtCore import QObject, QProcess, QRunnable, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices, QImage
+from PyQt6.QtCore import QObject, QProcess, QRunnable, Qt, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QImage, QImageReader
 from PyQt6.QtWidgets import QLineEdit
 
-from src.infrastructure.photo_time import read_photo_timestamps
+from src.infrastructure.formats import HEIF_EXTENSIONS
+from src.infrastructure.photo_time import camera_metadata, read_photo_timestamps
 
 
 class DirectoryEdit(QLineEdit):
@@ -36,6 +39,42 @@ class Loaded(QObject):
     ready = pyqtSignal(object, object, str)
 
 
+def small_image(source, orientation=None):
+    with Image.open(source) as image:
+        if orientation:
+            image.getexif()[274] = orientation
+        image.thumbnail((110, 110))
+        raw = ImageOps.exif_transpose(image).convert("RGBA")
+        raw.thumbnail((110, 90))
+        return QImage(
+            raw.tobytes(), raw.width, raw.height, QImage.Format.Format_RGBA8888
+        ).copy()
+
+
+def thumbnail_image(path, info):
+    if path.suffix.lower() in HEIF_EXTENSIONS:
+        reader = QImageReader(str(path))
+        reader.setAutoTransform(True)
+        aspect = Qt.AspectRatioMode.KeepAspectRatio
+        if reader.size().isValid():
+            reader.setScaledSize(reader.size().scaled(110, 110, aspect))
+            image = reader.read()
+            if not image.isNull():
+                return image.scaled(
+                    110, 90, aspect, Qt.TransformationMode.SmoothTransformation
+                )
+    for name in ("ThumbnailImage", "PreviewImage"):
+        encoded = info.get(name, "")
+        if encoded.startswith("base64:"):
+            try:
+                return small_image(
+                    io.BytesIO(base64.b64decode(encoded[7:])), info.get("Orientation")
+                )
+            except (ValueError, OSError):
+                continue
+    return small_image(path)
+
+
 class Thumbnail(QRunnable):
     def __init__(self, path):
         super().__init__()
@@ -46,17 +85,15 @@ class Thumbnail(QRunnable):
         picture = QImage()
         text = ""
         try:
-            t = read_photo_timestamps(self.path)
+            info = camera_metadata([self.path], thumbnail=True).get(self.path, {})
+            t = read_photo_timestamps(
+                self.path, external=info if "DateTimeOriginal" in info else None
+            )
             text = (
                 f"拍摄 {t.taken_at or '—'} · 修改 {t.modified_at}"
                 f" · 创建 {t.created_at or '—'}"
             )
-            with Image.open(self.path) as image:
-                image.thumbnail((110, 90))
-                raw = ImageOps.exif_transpose(image).convert("RGBA")
-                picture = QImage(
-                    raw.tobytes(), raw.width, raw.height, QImage.Format.Format_RGBA8888
-                ).copy()
+            picture = thumbnail_image(self.path, info)
         except Exception:
             text += "  无法读取缩略图"
         self.loaded.ready.emit(self.path, picture, text)

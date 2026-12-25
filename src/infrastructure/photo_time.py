@@ -226,14 +226,20 @@ def camera_name(model, serial):
     return " ".join(str(x).strip() for x in (model, serial) if x) if serial else ""
 
 
-def camera_metadata(paths, progress):
+def camera_metadata(paths, progress=None, *, thumbnail=False):
     candidates = [p for p in paths if FORMATS.get(p.suffix.lower()) == CAMERA]
     result = {}
     if not candidates or not (tool := shutil.which("exiftool")):
         return result
     for i in range(0, len(candidates), 32):
-        progress.scan(i, "读取相机信息")
+        if progress:
+            progress.scan(i, "读取相机信息")
         chunk = candidates[i : i + 32]
+        extra = []
+        if thumbnail:
+            extra = ["-b", "-ThumbnailImage", "-Orientation#"]
+            if any(p.suffix.lower() in (".nef", ".dng") for p in chunk):
+                extra.append("-PreviewImage")
         try:
             cmd = [
                 tool,
@@ -241,11 +247,14 @@ def camera_metadata(paths, progress):
                 "-DateTimeOriginal",
                 "-Model",
                 "-SerialNumber",
+                *extra,
                 *map(str, chunk),
             ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=30)
+            proc = subprocess.run(
+                cmd, capture_output=True, timeout=5 if thumbnail else 30
+            )
             for item in json.loads(proc.stdout):
-                if any(
+                if thumbnail or any(
                     k in item for k in ("Model", "SerialNumber", "DateTimeOriginal")
                 ):
                     result[Path(item["SourceFile"])] = item

@@ -12,14 +12,16 @@ class Capability:
 
 JPEG = Capability("Pillow", "Pillow", True)
 IMAGE = Capability("Pillow", "Pillow")
-CAMERA = Capability("ExifTool 或 Pillow 按文件尝试", "依赖 Pillow 解码")
+HEIF_EXTENSIONS = (".heic", ".heif")
+CAMERA = Capability(
+    "ExifTool 或 Pillow 按文件尝试", "ExifTool 内嵌预览、Qt HEIF 或 Pillow"
+)
 FORMATS = {
     **dict.fromkeys((".jpg", ".jpeg"), JPEG),
     **dict.fromkeys((".tif", ".tiff", ".png"), IMAGE),
     **dict.fromkeys(
         (
-            ".heic",
-            ".heif",
+            *HEIF_EXTENSIONS,
             ".raw",
             ".arw",
             ".cr2",

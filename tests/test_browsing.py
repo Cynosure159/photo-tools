@@ -91,3 +91,60 @@ def test_sorted_selection_and_retained_offset(app, tmp_path):
     page.generate()
     settle(page)
     assert page.plan.records[0].status == "本次保留"
+
+
+def test_camera_preview_only_on_selection(app, tmp_path, monkeypatch):
+    import base64
+    import io
+    import json
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    path = tmp_path / "相机 A.nef"
+    path.touch()
+    preview = io.BytesIO()
+    Image.new("RGB", (200, 100)).save(preview, format="JPEG")
+    payload = "base64:" + base64.b64encode(preview.getvalue()).decode()
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        item = {"SourceFile": str(path), "DateTimeOriginal": "2024:06:01 10:02:03"}
+        if "-PreviewImage" in cmd:
+            item.update(
+                Orientation=6, ThumbnailImage="base64:eA==", PreviewImage=payload
+            )
+        return SimpleNamespace(stdout=json.dumps([item]).encode())
+
+    monkeypatch.setattr(photo_time.shutil, "which", lambda _: "exiftool")
+    monkeypatch.setattr(photo_time.subprocess, "run", run)
+    page = TimeShiftPage()
+    page.set_files([path])
+    page.amounts[1].setValue(1)
+    page.generate()
+    settle(page)
+    assert len(calls) == 1 and "-b" not in calls[0]
+    assert page.plan.skipped == 1
+    page.table.selectRow(0)
+    page.pool.waitForDone()
+    app.processEvents()
+    assert len(calls) == 2 and "-ThumbnailImage" in calls[1]
+    assert "2024-06-01 10:02:03" in page.detail.toPlainText()
+    thumb = page.thumbnail.pixmap()
+    assert 0 < thumb.width() < thumb.height() <= 90
+
+
+def test_missing_camera_decoder_keeps_details(app, tmp_path, monkeypatch):
+    from src.ui.files import Thumbnail
+
+    path = tmp_path / "unknown.cr3"
+    path.write_bytes(b"no preview")
+    monkeypatch.setattr(photo_time.shutil, "which", lambda _: None)
+    worker = Thumbnail(path)
+    replies = []
+    worker.loaded.ready.connect(lambda *args: replies.append(args))
+    worker.run()
+    file, image, text = replies.pop()
+    assert file == path and image.isNull()
+    assert "修改" in text and "无法读取缩略图" in text
