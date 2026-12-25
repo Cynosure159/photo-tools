@@ -201,6 +201,11 @@ def write_photo(path, target, changes):
                 raise OSError("EXIF 回读不一致")
         else:
             shutil.copyfile(path, temp)
+        if platform.system() == "Darwin":
+            libc = ctypes.CDLL(None, use_errno=True)
+            # COPYFILE_ACL | COPYFILE_STAT | COPYFILE_XATTR
+            if libc.copyfile(os.fsencode(path), os.fsencode(temp), None, 7):
+                raise OSError(ctypes.get_errno(), "无法保存文件属性，请使用副本")
         shutil.copystat(path, temp)
         restore_birth(temp, stamp)
         check = temp.stat()

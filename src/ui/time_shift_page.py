@@ -53,7 +53,10 @@ class TimeShiftPage(BatchPage):
 
     def bind(self, plan):
         super().bind(plan)
-        if plan and not plan.finished:
+        retrying = bool(plan and not plan.finished and plan.notice)
+        self.inputs.setDisabled(retrying or bool(self.job))
+        self.preview.setText("新建批次" if retrying else "生成预览")
+        if plan and not plan.finished and not retrying:
             self.cache = {r.path: r for r in plan.records}
         elif plan:
             self.cache = None
@@ -219,7 +222,10 @@ class TimeShiftPage(BatchPage):
         values = [
             r.changes[0]
             for r in p.records
-            if r.editable and r.changes and r.changes[0].before and r.changes[0].after
+            if r.status == "待执行"
+            and r.changes
+            and r.changes[0].before
+            and r.changes[0].after
         ]
         span = ""
         if values:

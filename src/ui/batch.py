@@ -196,7 +196,11 @@ class BatchPage(QWidget):
         if index is None or not index.isValid():
             return
         row = self.proxy.record(index)
-        path = row.target if row.target and row.state == State.OK else row.path
+        path = (
+            row.target
+            if row.target and (row.state == State.OK or getattr(row, "copied", False))
+            else row.path
+        )
         self.display(path, row.details())
 
     def display(self, path, text):

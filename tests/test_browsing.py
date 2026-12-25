@@ -73,3 +73,21 @@ def test_cache_and_file_only(app, tmp_path, monkeypatch):
     page.pool.waitForDone()
     app.processEvents()
     assert not page.thumbnail.pixmap().isNull()
+
+
+def test_sorted_selection_and_retained_offset(app, tmp_path):
+    page = TimeShiftPage()
+    page.source.setText(str(tmp_path))
+    for name in "ab":
+        sample(tmp_path / f"{name}.jpg")
+    page.amounts[0].setValue(1)
+    page.generate()
+    settle(page)
+    page.table.selectRow(0)
+    page.table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+    page.bulk[2].click()
+    assert page.plan.records[0].status == "本次保留"
+    page.amounts[0].setValue(2)
+    page.generate()
+    settle(page)
+    assert page.plan.records[0].status == "本次保留"

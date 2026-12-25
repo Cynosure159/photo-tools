@@ -158,3 +158,77 @@ def test_busy_and_missing_directory(app, tmp_path):
     assert page.proxy.record(page.proxy.index(0, 0)).path == tmp_path / "b.jpg"
     page.amounts[1].setValue(2)
     assert page.plan is None and not page.table.model().rowCount()
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="POSIX")
+def test_dst_gap(tmp_path):
+    old = os.environ.get("TZ")
+    try:
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        path = tmp_path / "gap.jpg"
+        path.touch()
+        stamp = datetime(2024, 3, 10, 1, 30).timestamp()
+        os.utime(path, (stamp, stamp))
+        assert not plan(path, "modified").process_count
+    finally:
+        if old:
+            os.environ["TZ"] = old
+        else:
+            os.environ.pop("TZ")
+        time.tzset()
+
+
+def test_retry_copy_replaced(app, tmp_path, monkeypatch):
+    path = tmp_path / "a.jpg"
+    sample(path)
+    with monkeypatch.context() as m:
+        m.setattr(photo_time, "set_modified_time", Mock(side_effect=PermissionError))
+        result = execute_time_shift(
+            plan(path, "taken", "modified", output=tmp_path / "out")
+        )
+    window = MainWindow()
+    page = window.tabs.widget(0)
+    page.bind(result)
+    page.table.selectRow(0)
+    dest = tmp_path / "out" / path.name
+    assert page.focus_path == dest
+    page.pool.waitForDone()
+    page.retry_failed()
+    assert page.plan.request.fields == ("modified",)
+    assert not page.inputs.isEnabled() and page.cache is None
+    dest.write_bytes(b"new")
+    assert execute_time_shift(page.plan).count(State.REVIEW) == 1
+
+
+def test_close_after_completion(tmp_path, app, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+
+    window = MainWindow()
+    window.show()
+    page = window.tabs.widget(0)
+    page.source.setText(str(tmp_path))
+    page.amounts[0].setValue(1)
+    page.generate()
+
+    def finish(dialog):
+        settle(page)
+        for b in dialog.buttons():
+            if "等待" in b.text():
+                b.click()
+
+    monkeypatch.setattr(QMessageBox, "exec", finish)
+    assert window.close() and not window.closing
+
+
+@pytest.mark.skipif(
+    os.uname().sysname != "Darwin" if hasattr(os, "uname") else True, reason="macOS"
+)
+def test_mac_tags(tmp_path):
+    import subprocess
+
+    path = tmp_path / "tagged.jpg"
+    sample(path)
+    subprocess.run(["xattr", "-w", "user.test", "tag", path], check=True)
+    assert execute_time_shift(plan(path)).succeeded
+    assert subprocess.check_output(["xattr", "-p", "user.test", path]).strip() == b"tag"

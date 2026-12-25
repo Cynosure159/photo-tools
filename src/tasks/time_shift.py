@@ -1,6 +1,6 @@
 from collections import Counter
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from src.infrastructure import photo_time
 from src.infrastructure.formats import is_supported_photo
@@ -67,6 +67,15 @@ def build_time_shift_request(
 
 
 def change(t, key, req, path):
+    item = compute_change(t, key, req, path)
+    if item.after and key in ("modified", "created"):
+        local = datetime.fromtimestamp(item.after.timestamp())
+        if abs(local - item.after) > timedelta(microseconds=1):
+            return Change(key, item.before, None, State.SKIP, "目标本地时间不存在")
+    return item
+
+
+def compute_change(t, key, req, path):
     before = getattr(t, key + "_at")
     if key == "modified" and req.follow:
         if not t.taken_at:
@@ -172,7 +181,12 @@ def generate_preview(request, progress=None, cache=None):
         except (OSError, OverflowError, ValueError) as exc:
             row = TimeRow(path=path, target=target, state=State.SKIP, message=str(exc))
         records.append(row)
-    return Plan(request=request, records=tuple(records))
+    result = Plan(request=request, records=tuple(records))
+    if cache:
+        return result.select(
+            {r.path for r in cache.values() if r.state == State.EXCLUDED}, False
+        )
+    return result
 
 
 def apply_changes(row):
@@ -245,4 +259,11 @@ def retry_time(plan):
         )
         if todo:
             records.append(replace(row, state=State.READY, changes=todo, message=""))
-    return replace(plan, records=tuple(records), finished=False)
+    remaining = tuple(dict.fromkeys(c.field for row in records for c in row.changes))
+    return replace(
+        plan,
+        request=replace(plan.request, fields=remaining),
+        records=tuple(records),
+        finished=False,
+        notice="仅按原目标重试，重新预览将开始新批次",
+    )

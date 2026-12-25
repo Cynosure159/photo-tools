@@ -30,8 +30,7 @@ class MainWindow(QMainWindow):
                     not running
                     and active.plan
                     and active.plan.finished
-                    and page.plan
-                    and not page.plan.finished
+                    and (not page.plan or not page.plan.finished)
                 ):
                     page.clear()
         if self.closing and not running:
@@ -50,10 +49,11 @@ class MainWindow(QMainWindow):
             dialog.addButton(QMessageBox.StandardButton.Cancel)
             dialog.exec()
             if dialog.clickedButton() in (stop, wait):
-                self.closing = True
                 if page.job is None:
-                    self.close()
-                elif dialog.clickedButton() == stop:
+                    event.accept()
+                    return
+                self.closing = True
+                if dialog.clickedButton() == stop:
                     page.cancel()
             return
         super().closeEvent(event)

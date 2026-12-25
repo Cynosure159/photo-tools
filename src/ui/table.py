@@ -21,7 +21,7 @@ class Records(QAbstractTableModel):
     order = (-1, Qt.SortOrder.AscendingOrder)
     original = ()
 
-    def bind(self, rows, columns):
+    def bind(self, rows, columns, sorting=False):
         self.original = rows
         column, direction = self.order
         if 0 <= column < len(columns):
@@ -30,6 +30,22 @@ class Records(QAbstractTableModel):
                 key=columns[column][1],
                 reverse=direction == Qt.SortOrder.DescendingOrder,
             )
+        if sorting:
+            self.layoutAboutToBeChanged.emit()
+            old = self.persistentIndexList()
+            paths = [self.rows[idx.row()].path for idx in old]
+            self.rows = rows
+            if old:
+                lookup = {row.path: i for i, row in enumerate(rows)}
+                self.changePersistentIndexList(
+                    old,
+                    [
+                        self.index(lookup[path], idx.column())
+                        for path, idx in zip(paths, old)
+                    ],
+                )
+            self.layoutChanged.emit()
+            return
         self.beginResetModel()
         self.rows = rows
         self.columns = columns
@@ -95,7 +111,7 @@ class ViewFilter(QSortFilterProxyModel):
         source = self.sourceModel()
         if source and source.order != (column, order):
             source.order = column, order
-            source.bind(source.original, source.columns)
+            source.bind(source.original, source.columns, sorting=True)
 
     def filterAcceptsRow(self, i, parent):
         row = self.sourceModel().rows[i]

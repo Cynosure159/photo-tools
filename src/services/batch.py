@@ -9,7 +9,16 @@ from src.models.batch import LABEL, State
 def totals(counts):
     return "  ·  ".join(
         f"{LABEL[s]} {counts[s]}"
-        for s in (State.OK, State.PARTIAL, State.FAILED, State.SKIP, State.PENDING)
+        for s in (
+            State.OK,
+            State.PARTIAL,
+            State.FAILED,
+            State.SKIP,
+            State.PENDING,
+            State.REVIEW,
+            State.KEEP,
+            State.EXCLUDED,
+        )
     )
 
 
