@@ -76,7 +76,9 @@ python -m src.app.main --smoke-test
 python scripts/build_app.py
 ```
 
-可在对应系统上指定 `--platform macos --arch arm64`、`--platform macos --arch x86_64` 或 `--platform windows --arch x64`。构建脚本启动产物，使用临时 JPEG 在校时和原片筛选页实际生成预览，退出成功后可从 `dist/<平台>-<架构>/` 取用 macOS 应用或完整 Windows 目录。
+可在对应系统上指定 `--platform macos --arch arm64`、`--platform macos --arch x86_64` 或 `--platform windows --arch x64`。产物位于 `dist/<平台>-<架构>/`。macOS 可直接打开 `photo-tools.app`，分发时使用保留执行权限和符号链接的 `photo-tools.app.tar.gz`，解压后打开应用。Windows 请保留 `photo-tools.exe` 所在的完整目录。
+
+构建脚本会在临时目录中启动解压后的 macOS 应用或构建好的 Windows 可执行文件，用临时 JPEG 在校时和原片筛选页生成预览，并检查退出状态。
 
 [CI](.github/workflows/ci.yml) 在 macOS 和 Windows 运行离屏 Qt 测试及打包冒烟测试。用 `pytest -s tests/test_browsing.py` 测量一万条预载记录的显示、搜索和排序时间。架构与验收范围见[演进方案](doc/evolution.md)。
 

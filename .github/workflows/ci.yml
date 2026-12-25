@@ -86,13 +86,13 @@ jobs:
             python-architecture: arm64
             target-platform: macos
             target-arch: arm64
-            artifact-path: dist/macos-arm64/photo-tools.app
+            artifact-path: dist/macos-arm64/photo-tools.app.tar.gz
           - name: macos-x86_64
             os: macos-15-intel
             python-architecture: x64
             target-platform: macos
             target-arch: x86_64
-            artifact-path: dist/macos-x86_64/photo-tools.app
+            artifact-path: dist/macos-x86_64/photo-tools.app.tar.gz
           - name: windows-x64
             os: windows-latest
             python-architecture: x64
@@ -128,9 +128,9 @@ jobs:
           --platform ${{ matrix.target-platform }}
           --arch ${{ matrix.target-arch }}
 
-      - name: Verify macOS app bundle
+      - name: Verify macOS application archive
         if: matrix.target-platform == 'macos'
-        run: test -d "${{ matrix.artifact-path }}"
+        run: test -s "${{ matrix.artifact-path }}"
 
       - name: Verify Windows executable
         if: matrix.target-platform == 'windows'
@@ -145,3 +145,4 @@ jobs:
         with:
           name: photo-tools-${{ matrix.name }}
           path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
