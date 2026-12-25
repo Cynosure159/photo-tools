@@ -1,5 +1,6 @@
 from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget
 
+from src.ui.duplicates import DuplicatesPage
 from src.ui.moves import RecoveryPage
 from src.ui.raw_cleanup_page import RawCleanupPage
 from src.ui.time_shift_page import TimeShiftPage
@@ -17,6 +18,7 @@ class MainWindow(QMainWindow):
         for page, title in (
             (TimeShiftPage(), "照片校时"),
             (RawCleanupPage(), "原片筛选"),
+            (DuplicatesPage(), "重复照片"),
             (RecoveryPage(), "批次恢复"),
         ):
             self.tabs.addTab(page, title)
