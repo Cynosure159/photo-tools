@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 
+import pytest
 from PyQt6.QtCore import Qt
 
 from src.infrastructure import photo_time
@@ -100,7 +101,18 @@ def test_sorted_selection_and_retained_offset(app, tmp_path):
     assert page.plan.records[0].status == "本次保留"
 
 
-def test_camera_preview_only_on_selection(app, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "extension,small,backup",
+    [
+        ("nef", None, "PreviewImage"),
+        ("cr3", "base64:eA==", "PreviewImage"),
+        ("rw2", None, "JpgFromRaw"),
+        ("arw", "valid", None),
+    ],
+)
+def test_camera_preview_only_on_selection(
+    app, tmp_path, monkeypatch, extension, small, backup
+):
     import base64
     import io
     import json
@@ -108,7 +120,7 @@ def test_camera_preview_only_on_selection(app, tmp_path, monkeypatch):
 
     from PIL import Image
 
-    path = tmp_path / "相机 A.nef"
+    path = tmp_path / f"相机 A.{extension}"
     path.touch()
     preview = io.BytesIO()
     Image.new("RGB", (200, 100)).save(preview, format="JPEG")
@@ -118,10 +130,12 @@ def test_camera_preview_only_on_selection(app, tmp_path, monkeypatch):
     def run(cmd, **kwargs):
         calls.append(cmd)
         item = {"SourceFile": str(path), "DateTimeOriginal": "2024:06:01 10:02:03"}
-        if "-PreviewImage" in cmd:
-            item.update(
-                Orientation=6, ThumbnailImage="base64:eA==", PreviewImage=payload
-            )
+        if "-b" in cmd:
+            item["Orientation"] = 6
+        if "-ThumbnailImage" in cmd and small:
+            item["ThumbnailImage"] = payload if small == "valid" else small
+        if backup and f"-{backup}" in cmd:
+            item[backup] = payload
         return SimpleNamespace(stdout=json.dumps([item]).encode())
 
     monkeypatch.setattr(photo_time.shutil, "which", lambda _: "exiftool")
@@ -136,7 +150,11 @@ def test_camera_preview_only_on_selection(app, tmp_path, monkeypatch):
     page.table.selectRow(0)
     page.pool.waitForDone()
     app.processEvents()
-    assert len(calls) == 2 and "-ThumbnailImage" in calls[1]
+    assert "-ThumbnailImage" in calls[1] and "-PreviewImage" not in calls[1]
+    if backup:
+        assert len(calls) == 3 and f"-{backup}" in calls[2]
+    else:
+        assert len(calls) == 2
     assert "2024-06-01 10:02:03" in page.detail.toPlainText()
     thumb = page.thumbnail.pixmap()
     assert 0 < thumb.width() < thumb.height() <= 90

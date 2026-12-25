@@ -63,9 +63,14 @@ def thumbnail_image(path, info):
                 return image.scaled(
                     110, 90, aspect, Qt.TransformationMode.SmoothTransformation
                 )
-    for name in ("ThumbnailImage", "PreviewImage"):
-        encoded = info.get(name, "")
-        if encoded.startswith("base64:"):
+    if info:
+        fallback = "JpgFromRaw" if path.suffix.lower() == ".rw2" else "PreviewImage"
+        for name in ("ThumbnailImage", fallback):
+            if name == fallback:
+                info = camera_metadata([path], image_tag=fallback).get(path, {})
+            encoded = info.get(name, "")
+            if not encoded.startswith("base64:"):
+                continue
             try:
                 return small_image(
                     io.BytesIO(base64.b64decode(encoded[7:])), info.get("Orientation")
@@ -85,7 +90,9 @@ class Thumbnail(QRunnable):
         picture = QImage()
         text = ""
         try:
-            info = camera_metadata([self.path], thumbnail=True).get(self.path, {})
+            info = camera_metadata([self.path], image_tag="ThumbnailImage").get(
+                self.path, {}
+            )
             t = read_photo_timestamps(
                 self.path, external=info if "DateTimeOriginal" in info else None
             )
