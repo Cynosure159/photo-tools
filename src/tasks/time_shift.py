@@ -2,7 +2,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from src.infrastructure import photo_time
-from src.infrastructure.formats import is_supported_photo
+from src.infrastructure.formats import CAMERA, FORMATS, is_supported_photo
 from src.infrastructure.jpeg import TAGS
 from src.infrastructure.scan import files, identity
 from src.models.batch import State
@@ -116,15 +116,23 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
         or request.follow
         or request.reference
     )
-    extra = [request.reference] if request.reference else []
-    external = (
-        photo_time.camera_metadata(
-            [p for p in paths if p not in cache] + extra, progress
-        )
-        if need_exif
-        else {}
-    )
+    # ExifTool 分批读取。先固定每张相机文件的身份，避免套用同路径旧读数。
+    stamps = {}
+    if need_exif:
+        for i, path in enumerate(paths, 1):
+            if path in cache or FORMATS.get(path.suffix.lower()) != CAMERA:
+                continue
+            progress.scan(i, path)
+            try:
+                stamps[path] = identity(path)
+            except OSError:
+                stamps[path] = None
+        if request.reference and request.reference not in stamps:
+            stamps[request.reference] = identity(request.reference)
+    external = photo_time.camera_metadata(stamps, progress) if stamps else {}
     if request.reference:
+        if identity(request.reference) != stamps[request.reference]:
+            raise ValueError("参照照片已变化，请重新读盘")
         ref = photo_time.read_photo_timestamps(
             request.reference, external=external.get(request.reference)
         )
@@ -149,6 +157,15 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
                 t, stamp = cache[path].timestamps, cache[path].stamp
             else:
                 stamp = identity(path)
+                if path in stamps and stamp != stamps[path]:
+                    records.append(
+                        TimeRow(
+                            path=path,
+                            state=State.REVIEW,
+                            message="照片已变化，请重新读盘",
+                        )
+                    )
+                    continue
                 t = photo_time.read_photo_timestamps(
                     path, exif=need_exif, external=external.get(path)
                 )

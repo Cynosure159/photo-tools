@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 import piexif
+import pytest
 from PIL import Image
 
 from src.infrastructure.formats import FORMATS, file_filter
@@ -191,3 +192,41 @@ def test_fill_day(tmp_path, app):
     )
     req = TimeShiftRequest((path,), None, timedelta(hours=1), ("taken",), fill="image")
     assert "跨日 1 张" in TimeShiftPage().describe(generate_preview(req))
+
+
+@pytest.mark.parametrize("reference", [False, True])
+def test_changed_camera_source(tmp_path, monkeypatch, reference):
+    from src.models.batch import State
+
+    photo = tmp_path / "a.CR3"
+    photo.touch()
+    good = tmp_path / "b.CR3"
+    good.touch()
+
+    def read(paths, progress):
+        result = {p: {"DateTimeOriginal": "2024:01:03 01:02:03"} for p in paths}
+        photo.write_bytes(b"different photo")
+        return result
+
+    monkeypatch.setattr("src.infrastructure.photo_time.camera_metadata", read)
+    req = TimeShiftRequest(
+        (photo, good),
+        None,
+        timedelta(),
+        ("modified",),
+        follow=True,
+        reference=photo if reference else None,
+        correct=datetime(2024, 1, 3, 1, 3, 3),
+    )
+    if reference:
+        with pytest.raises(ValueError, match="参照照片已变化"):
+            generate_preview(req)
+    else:
+        plan = generate_preview(req)
+        assert plan.records[0].state == State.REVIEW
+        stamp = photo.stat().st_mtime_ns
+        assert execute_time_shift(plan).succeeded == 1
+        assert photo.stat().st_mtime_ns == stamp
+        assert read_photo_timestamps(good, exif=False).modified_at == datetime(
+            2024, 1, 3, 1, 2, 3
+        )

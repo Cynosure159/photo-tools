@@ -76,6 +76,20 @@ def test_fill_and_copy(tmp_path):
     assert plan(path, output=out, fill="image").skipped == 1
 
 
+def test_fill_taken_and_shift_image_time(tmp_path):
+    path = tmp_path / "two.jpg"
+    Image.new("RGB", (8, 8)).save(
+        path, exif=piexif.dump({"0th": {306: b"2020:01:02 03:04:05", 274: 6}})
+    )
+    result = execute_time_shift(plan(path, "taken", "image", fill="image"))
+    assert result.succeeded == 1, result.records[0].message
+    times = photo_time.read_photo_timestamps(path)
+    assert times.taken_at == times.image_at == datetime(2020, 1, 2, 4, 4, 5)
+    assert times.digitized_at is None
+    with Image.open(path) as img:
+        assert img.getexif()[274] == 6
+
+
 def test_partial_and_stop_retry(tmp_path, monkeypatch):
     path = tmp_path / "a.jpg"
     sample(path)
