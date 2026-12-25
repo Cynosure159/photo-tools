@@ -180,3 +180,19 @@ def test_resolved_review_root(tmp_path):
         pytest.skip("directory links unavailable")
     with pytest.raises(ValueError):
         generate_cleanup_preview(replace(req, review=link))
+
+
+def test_linked_xmp_stays_with_kept_or_restored_original(tmp_path):
+    req = setup_batch(tmp_path)
+    extra = req.selected_dir / "b.jpg"
+    extra.touch()
+    assert not generate_cleanup_preview(req).process_count
+    extra.unlink()
+    other = req.source_dir / "c.ARW"
+    other.touch()
+    result = execute_cleanup(generate_cleanup_preview(req))
+    undo = restore_preview(result.journal)
+    c = next(r.path for r in undo.records if r.name == "c.ARW")
+    assert execute_moves(undo.select({c}, False)).succeeded == 3
+    remaining = restore_preview(result.journal)
+    assert not remaining.select({c}, False).process_count

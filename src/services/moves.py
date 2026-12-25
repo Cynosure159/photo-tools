@@ -122,7 +122,7 @@ def restore_preview(journal, progress=None):
                 and not path.exists()
                 and identity(target) == tuple(stamp)
             ):
-                state, message = State.KEEP, "已恢复"
+                state, message = State.RESTORED, "已恢复"
             elif target.exists():
                 state, message = State.SKIP, "原位置冲突，未覆盖"
             elif not path.is_file() or identity(path) != tuple(stamp):

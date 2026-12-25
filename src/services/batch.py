@@ -18,6 +18,8 @@ def totals(counts):
             State.REVIEW,
             State.KEEP,
             State.EXCLUDED,
+            State.LINKED,
+            State.RESTORED,
         )
     )
 

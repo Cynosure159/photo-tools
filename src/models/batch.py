@@ -6,6 +6,8 @@ from pathlib import Path
 class State(Enum):
     READY = auto()
     KEEP = auto()
+    LINKED = auto()
+    RESTORED = auto()
     EXCLUDED = auto()
     OK = auto()
     PARTIAL = auto()
@@ -18,6 +20,8 @@ class State(Enum):
 LABEL = {
     State.READY: "待执行",
     State.KEEP: "保留",
+    State.LINKED: "随原片保留",
+    State.RESTORED: "已恢复",
     State.EXCLUDED: "本次保留",
     State.OK: "成功",
     State.PARTIAL: "部分完成",
@@ -112,15 +116,15 @@ class MovePlan(Plan):
         held = {
             r.path
             for r in result.records
-            if r.state in (State.EXCLUDED, State.REVIEW, State.SKIP)
+            if r.state in (State.KEEP, State.EXCLUDED, State.REVIEW, State.SKIP)
         }
 
         def link(row):
-            if not row.related or row.state not in (State.READY, State.KEEP):
+            if not row.related or row.state not in (State.READY, State.LINKED):
                 return row
             if held.intersection(row.related):
-                return replace(row, state=State.KEEP, message="保留关联原片")
-            if row.state == State.KEEP:
+                return replace(row, state=State.LINKED, message="保留关联原片")
+            if row.state == State.LINKED:
                 return replace(row, state=State.READY, message="跟随整组移动")
             return row
 
