@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 
 from PyQt6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QLabel, QSpinBox
@@ -18,7 +19,43 @@ from src.ui.batch import BatchPage, button, directory, line
 
 
 class TimeShiftPage(BatchPage):
-    compute = staticmethod(generate_preview)
+    cache = None
+
+    @property
+    def compute(self):
+        return partial(generate_preview, cache=self.cache)
+
+    def clear(self):
+        self.cache = None
+        super().clear()
+
+    def generate(self):
+        if self.job:
+            return
+        cached = self.cache
+        super().clear()
+        self.cache = cached
+        try:
+            request = self.request()
+        except ValueError as exc:
+            self.summary.setText(str(exc))
+            return
+        self.start(self.compute, request)
+
+    def bind(self, plan):
+        super().bind(plan)
+        if plan and not plan.finished:
+            self.cache = {r.path: r for r in plan.records}
+        elif plan:
+            self.cache = None
+
+    def offset_changed(self):
+        super().clear()
+
+    def refresh_input(self):
+        self.cache = None
+        self.generate()
+
     execute = staticmethod(execute_time_shift)
     retry_plan = staticmethod(retry_time)
 
@@ -34,17 +71,18 @@ class TimeShiftPage(BatchPage):
                 button("选择照片…", self.choose_files),
                 self.file_count,
                 button("使用目录", lambda: self.set_files(())),
+                button("重新读盘", self.refresh_input),
             ),
         )
         self.direction = QComboBox()
         self.direction.addItems(["推迟", "提前"])
-        self.direction.currentIndexChanged.connect(self.clear)
+        self.direction.currentIndexChanged.connect(self.offset_changed)
         self.amounts = []
         for unit, maximum in zip("天时分秒", (36500, 23, 59, 59)):
             spin = QSpinBox()
             spin.setRange(0, maximum)
             spin.setSuffix(" " + unit)
-            spin.valueChanged.connect(self.clear)
+            spin.valueChanged.connect(self.offset_changed)
             self.amounts.append(spin)
         self.form.addRow("整体偏移", line(self.direction, *self.amounts))
         self.fields = {k: QCheckBox(v) for k, v in NAMES.items()}

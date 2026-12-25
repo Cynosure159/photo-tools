@@ -41,6 +41,8 @@ class Change:
 @dataclass(frozen=True, kw_only=True)
 class TimeRow(Row):
     changes: tuple[Change, ...] = ()
+    timestamps: object = None
+    stamp: tuple = ()
     copied: bool = False
 
     @property

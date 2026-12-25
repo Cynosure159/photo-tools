@@ -4,7 +4,7 @@ from datetime import timedelta
 
 from src.infrastructure import photo_time
 from src.infrastructure.jpeg import TAGS
-from src.infrastructure.scan import files
+from src.infrastructure.scan import files, identity
 from src.models.batch import Plan, State
 from src.models.time_shift import NAMES, Change, TimeRow, TimeShiftRequest
 from src.services.batch import Progress, execute
@@ -76,12 +76,17 @@ def change(t, key, req, path):
     return Change(key, before, None, State.SKIP, reason)
 
 
-def generate_preview(request, progress=None):
+def generate_preview(request, progress=None, cache=None):
+    cache = cache or {}
     progress = progress or Progress()
-    paths = request.paths or tuple(
-        p
-        for p in files(request.directory, progress)
-        if photo_time.is_supported_photo(p)
+    paths = (
+        tuple(cache)
+        or request.paths
+        or tuple(
+            p
+            for p in files(request.directory, progress)
+            if photo_time.is_supported_photo(p)
+        )
     )
     names = Counter(p.name.casefold() for p in paths)
     records = []
@@ -91,15 +96,21 @@ def generate_preview(request, progress=None):
         try:
             if target and (target.exists() or names[path.name.casefold()] > 1):
                 raise ValueError("副本重名，跳过")
-            t = photo_time.read_photo_timestamps(
-                path, exif=bool(TAGS.keys() & set(request.fields))
-            )
+            if path in cache and cache[path].timestamps:
+                t, stamp = cache[path].timestamps, cache[path].stamp
+            else:
+                stamp = identity(path)
+                t = photo_time.read_photo_timestamps(
+                    path, exif=bool(TAGS.keys() & set(request.fields))
+                )
             changes = tuple(change(t, key, request, path) for key in request.fields)
             ready = any(c.state == State.READY for c in changes)
             row = TimeRow(
                 path=path,
                 target=target,
                 changes=changes,
+                timestamps=t,
+                stamp=stamp,
                 state=State.READY if ready else State.SKIP,
                 message=" · ".join(c.reason for c in changes if c.reason),
             )
@@ -111,6 +122,8 @@ def generate_preview(request, progress=None):
 
 def apply_changes(row):
     path = row.target or row.path
+    if row.stamp and identity(path if row.copied else row.path) != row.stamp:
+        return replace(row, state=State.REVIEW, message="照片已更换，请刷新")
     changes = {
         c.field: c.after
         for c in row.changes
@@ -152,6 +165,7 @@ def apply_changes(row):
     return replace(
         row,
         copied=copied,
+        stamp=identity(path if copied else row.path),
         changes=tuple(results),
         state=state,
         message=" · ".join(c.reason for c in results if c.reason),

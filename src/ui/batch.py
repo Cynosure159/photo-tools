@@ -2,7 +2,8 @@ import csv
 from collections import Counter
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QSettings, Qt, QThread, QThreadPool, pyqtSignal, pyqtSlot
+from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -18,9 +19,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.models.batch import LABEL
+from src.models.batch import LABEL, State
 from src.services.batch import Progress, retry, totals
 from src.ui import dialogs
+from src.ui.files import DirectoryEdit, Thumbnail, locate
 from src.ui.table import Records, ViewFilter
 
 
@@ -62,6 +64,7 @@ def directory(edit):
 
 class BatchPage(QWidget):
     busyChanged = pyqtSignal(bool)
+    focus_path = None
     job = None
     plan = None
     retry_plan = staticmethod(retry)
@@ -116,7 +119,12 @@ class BatchPage(QWidget):
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setMaximumHeight(95)
-        layout.addWidget(self.detail)
+        self.thumbnail = QLabel()
+        self.thumbnail.setFixedSize(112, 92)
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(1)
+        self.locate = button("定位文件", self.reveal)
+        layout.addLayout(line(self.thumbnail, self.detail, self.locate))
         self.table.selectionModel().currentRowChanged.connect(self.show_row)
         self.search.textChanged.connect(self.refilter)
         self.filter.currentIndexChanged.connect(self.refilter)
@@ -124,12 +132,18 @@ class BatchPage(QWidget):
         self.refresh()
 
     def folder(self, title):
-        edit = QLineEdit()
+        edit = DirectoryEdit()
+        edit.setPlaceholderText("拖入目录或浏览…")
+        recent = QSettings("photo-tools", "directories")
+        key = type(self).__name__ + "/" + title
 
         def choose():
-            value = QFileDialog.getExistingDirectory(self, title, edit.text())
+            value = QFileDialog.getExistingDirectory(
+                self, title, edit.text() or recent.value(key, "")
+            )
             if value:
                 edit.setText(value)
+                recent.setValue(key, value)
 
         self.form.addRow(title, line(edit, button("浏览…", choose)))
         edit.textChanged.connect(self.clear)
@@ -140,7 +154,7 @@ class BatchPage(QWidget):
 
     def bind(self, plan):
         self.plan = plan
-        self.detail.clear()
+        self.show_row(None)
         self.model.bind(
             plan.records if plan else (), self.columns(plan) if plan else []
         )
@@ -174,9 +188,34 @@ class BatchPage(QWidget):
         self.summary.setText(summary)
 
     def show_row(self, index):
-        self.detail.setPlainText(
-            self.proxy.record(index).details() if index.isValid() else ""
-        )
+        self.pool.clear()
+        self.thumbnail.clear()
+        self.focus_path = None
+        self.locate.setEnabled(False)
+        self.detail.clear()
+        if index is None or not index.isValid():
+            return
+        row = self.proxy.record(index)
+        path = row.target if row.target and row.state == State.OK else row.path
+        self.display(path, row.details())
+
+    def display(self, path, text):
+        self.focus_path = path
+        self.locate.setEnabled(True)
+        self.detail.setPlainText(text)
+        task = Thumbnail(path)
+        task.loaded.ready.connect(self.loaded)
+        self.pool.start(task)
+
+    def loaded(self, path, image, text):
+        if self.focus_path == path:
+            self.thumbnail.setPixmap(QPixmap.fromImage(image))
+            self.detail.appendPlainText(text)
+            self.detail.verticalScrollBar().setValue(0)
+
+    def reveal(self):
+        if self.focus_path:
+            locate(self.focus_path)
 
     def refilter(self):
         self.proxy.query = self.search.text().casefold()

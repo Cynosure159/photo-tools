@@ -18,7 +18,18 @@ class Records(QAbstractTableModel):
         self.columns = []
         self.locked = False
 
+    order = (-1, Qt.SortOrder.AscendingOrder)
+    original = ()
+
     def bind(self, rows, columns):
+        self.original = rows
+        column, direction = self.order
+        if 0 <= column < len(columns):
+            rows = sorted(
+                rows,
+                key=columns[column][1],
+                reverse=direction == Qt.SortOrder.DescendingOrder,
+            )
         self.beginResetModel()
         self.rows = rows
         self.columns = columns
@@ -79,6 +90,12 @@ class Records(QAbstractTableModel):
 class ViewFilter(QSortFilterProxyModel):
     query = ""
     state = None
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        source = self.sourceModel()
+        if source and source.order != (column, order):
+            source.order = column, order
+            source.bind(source.original, source.columns)
 
     def filterAcceptsRow(self, i, parent):
         row = self.sourceModel().rows[i]
