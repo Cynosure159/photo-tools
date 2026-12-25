@@ -10,43 +10,91 @@ from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupReq
 from src.services.batch import Progress, execute
 
 
-def build_raw_cleanup_request(*, selected_dir, source_dir, delete_mode):
-    if delete_mode not in MODES or selected_dir.resolve() == source_dir.resolve():
-        raise ValueError("请选择不同的成片和原片目录及有效的清理方式")
-    return RawCleanupRequest(selected_dir, source_dir, delete_mode)
+def build_raw_cleanup_request(
+    *, selected_dir, source_dir, delete_mode, recursive=False, suffix="", paired=False
+):
+    selected_dir, source_dir = selected_dir.resolve(), source_dir.resolve()
+    if delete_mode not in MODES or source_dir.is_relative_to(selected_dir):
+        raise ValueError("请选择独立的成片和原片目录及有效的清理方式")
+    return RawCleanupRequest(
+        selected_dir, source_dir, delete_mode, recursive, suffix, paired
+    )
 
 
 def exports(request, progress):
-    paths = files(request.selected_dir, progress)
+    paths = files(request.selected_dir, progress, request.recursive)
     return tuple(p for p in paths if is_supported_photo(p)), tuple(
         p for p in paths if not is_supported_photo(p)
     )
 
 
+def key(path, suffix=""):
+    stem = path.stem
+    return (stem.removesuffix(suffix) if suffix else stem).casefold()
+
+
+def conversions(selected, stems, suffix):
+    return [
+        (p, key(p, suffix), key(p, suffix) in stems and key(p) not in stems)
+        for p in selected
+        if key(p) != key(p, suffix)
+    ]
+
+
 def generate_cleanup_preview(request, progress=None):
     progress = progress or Progress()
     selected, unknown = exports(request, progress)
-    sources = [p for p in files(request.source_dir, progress) if is_supported_photo(p)]
-    by_stem = defaultdict(list)
-    for path in selected:
-        by_stem[path.stem.casefold()].append(path)
-    uncertain = {p.stem.casefold() for p in unknown}
-    stems = {p.stem.casefold() for p in sources}
-    missing = tuple(p for p in selected if p.stem.casefold() not in stems)
+    all_files = files(
+        request.source_dir, progress, request.recursive, [request.selected_dir]
+    )
+    sources = defaultdict(list)
+    sidecars = defaultdict(list)
+    for p in all_files:
+        if is_supported_photo(p):
+            sources[key(p)].append(p)
+        elif p.suffix.lower() == ".xmp":
+            stem = (
+                key(p.with_suffix(""))
+                if is_supported_photo(p.with_suffix(""))
+                else key(p)
+            )
+            sidecars[p.parent, stem].append(p)
+    matches = defaultdict(list)
+    missing = []
+    for p in selected:
+        group = sources.get(key(p, request.suffix), [])
+        if not group:
+            missing.append(p)
+        if request.paired and request.recursive:
+            relative = p.parent.relative_to(request.selected_dir)
+            group = [
+                x for x in group if x.parent.relative_to(request.source_dir) == relative
+            ] or group
+        for x in group:
+            matches[x].append(p)
+    uncertain = {k for p in unknown for k in (key(p), key(p, request.suffix))}
+    original = {key(p) for p in selected if key(p) != key(p, request.suffix)}
     block = ""
     if not selected:
         block = "无可识别成片，禁止清理"
     elif len(missing) == len(selected):
         block = "零匹配，请检查目录、改名规则和子目录"
     rows = []
-    for i, path in enumerate(sources, 1):
-        progress.scan(i, path)
-        key = path.stem.casefold()
-        matches = tuple(by_stem[key])
-        if matches:
-            state, message = State.KEEP, "同名"
-        elif key in uncertain:
+    for path in all_files:
+        if not is_supported_photo(path):
+            continue
+        progress.scan(len(rows) + 1, path)
+        stem = key(path)
+        paired = tuple(matches[path])
+        if paired:
+            state = State.KEEP
+            message = "同名或后缀匹配"
+            if len({x.parent for x in sources[stem] if matches[x]}) > 1:
+                message = "跨目录同名，全部保留待核对"
+        elif stem in uncertain:
             state, message = State.REVIEW, "同名成片格式未知"
+        elif stem in original:
+            state, message = State.REVIEW, "转换前同名"
         elif block:
             state, message = State.REVIEW, block
         else:
@@ -57,10 +105,11 @@ def generate_cleanup_preview(request, progress=None):
                 path=path,
                 state=state,
                 message=message,
-                matches=matches,
+                matches=paired,
                 mode=request.delete_mode,
                 size=stamp[-1],
                 identity=stamp,
+                sidecars=tuple(sidecars[path.parent, stem]),
             )
         )
     return CleanupPlan(
@@ -68,7 +117,7 @@ def generate_cleanup_preview(request, progress=None):
         records=tuple(rows),
         exports=selected,
         unknown=unknown,
-        missing=missing,
+        missing=tuple(missing),
         notice=block,
     )
 

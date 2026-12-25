@@ -31,7 +31,7 @@ def test_sort_search_exclude(app, photos, monkeypatch):
     settle(page)
     assert page.proxy.index(0, 0).data() == "c.ARW"
     for i in range(3):
-        assert page.proxy.index(i, 4).data() == str(
+        assert page.proxy.index(i, 5).data() == str(
             source / page.proxy.index(i, 0).data()
         )
     page.search.setText("c.ARW")
@@ -129,3 +129,36 @@ def test_replaced_file(photos):
     assert result.records[0].status == "待核对"
     assert not retry(result).process_count
     assert (source / "a.ARW").exists()
+
+
+def test_nested_pairing_suffix_and_sidecars(app, tmp_path):
+    from dataclasses import replace
+
+    source = tmp_path / "source"
+    selected = source / "exports"
+    for group in ("A", "B"):
+        for root in (source, selected):
+            (root / group).mkdir(parents=True)
+        (source / group / "x.CR3").touch()
+    (source / "B" / "x.xmp").touch()
+    (selected / "A" / "x-编辑.jpg").touch()
+    (selected / "A" / "missing.jpg").touch()
+    request = build_raw_cleanup_request(
+        selected_dir=selected,
+        source_dir=source,
+        delete_mode="trash",
+        suffix="-编辑",
+        recursive=True,
+    )
+    plan = generate_cleanup_preview(request)
+    assert plan.total == 2 and plan.keep_count == 2 and len(plan.missing) == 1
+    paired = generate_cleanup_preview(replace(request, paired=True))
+    assert paired.process_count == 1 and paired.records[1].sidecars == (
+        source / "B" / "x.xmp",
+    )
+    page = RawCleanupPage()
+    page.bind(plan)
+    page.suffix.setText("-编辑")
+    assert "新增 1" in page.conversion.text()
+    page.bind(paired)
+    assert "未匹配" in page.unpaired.itemText(0)

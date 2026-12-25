@@ -11,10 +11,14 @@ class RawCleanupRequest:
     selected_dir: Path
     source_dir: Path
     delete_mode: str
+    recursive: bool = False
+    suffix: str = ""
+    paired: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class CleanupRow(Row):
+    sidecars: tuple[Path, ...] = ()
     identity: tuple[int, ...]
     matches: tuple[Path, ...] = ()
     mode: str = "trash"
@@ -28,7 +32,9 @@ class CleanupRow(Row):
         return MODES[self.mode] if self.state == State.READY else self.status
 
     def details(self):
-        return super().details() + "\n" + "\n".join(map(str, self.matches))
+        return (
+            super().details() + "\n" + "\n".join(map(str, self.matches + self.sidecars))
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -7,11 +7,18 @@ def identity(path):
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
 
 
-def files(directory, progress):
+def files(directory, progress, recursive=False, exclude=()):
+    excluded = {p.resolve() for p in exclude if p}
     paths = []
-    with os.scandir(directory) as entries:
-        for entry in entries:
-            if entry.is_file(follow_symlinks=False):
-                paths.append(Path(entry.path))
-                progress.scan(len(paths), entry.name)
-    return tuple(sorted(paths, key=lambda p: (p.name.casefold(), p.name)))
+    pending = [directory]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_file(follow_symlinks=False):
+                    paths.append(Path(entry.path))
+                    progress.scan(len(paths), entry.name)
+                elif recursive and entry.is_dir(follow_symlinks=False):
+                    path = Path(entry.path)
+                    if path.resolve() not in excluded:
+                        pending.append(path)
+    return tuple(sorted(paths, key=lambda p: (p.name.casefold(), str(p))))
