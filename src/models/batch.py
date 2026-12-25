@@ -58,7 +58,13 @@ class Row:
 
 
 @dataclass(frozen=True, kw_only=True)
+class MoveRow(Row):
+    identity: tuple[int, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class Plan:
+    journal: Path | None = None
     request: object
     records: tuple[Row, ...]
     finished: bool = False

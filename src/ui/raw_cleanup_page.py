@@ -42,6 +42,10 @@ class RawCleanupPage(BatchPage):
             self.mode.addItem(title, mode)
         self.form.addRow("清理方式", self.mode)
         self.mode.currentIndexChanged.connect(self.changed)
+        self.review = self.folder("待复核目录")
+        self.xmp = QCheckBox("随整组移动 XMP")
+        self.xmp.toggled.connect(self.clear)
+        self.form.addRow(self.xmp)
         self.unpaired = QComboBox()
         self.unpaired.setPlaceholderText("成片反查 · 选择文件查看原片及缩略图")
         self.unpaired.activated.connect(self.inspect_export)
@@ -72,6 +76,12 @@ class RawCleanupPage(BatchPage):
 
     def changed(self):
         self.clear()
+        review = self.mode.currentData() == "review"
+        self.review.setEnabled(review)
+        self.xmp.setEnabled(review)
+        if review:
+            self.warning.setText("保留目录结构，可按批次移回，仍占用磁盘空间")
+            return
         self.warning.setText(
             "永久删除不可恢复"
             if self.mode.currentData() == "permanent"
@@ -115,6 +125,10 @@ class RawCleanupPage(BatchPage):
             recursive=self.recursive.isChecked(),
             suffix=self.suffix.text(),
             paired=self.paired.isChecked(),
+            review=directory(self.review)
+            if self.mode.currentData() == "review"
+            else None,
+            with_xmp=self.xmp.isChecked(),
         )
 
     def columns(self, p):
@@ -125,6 +139,7 @@ class RawCleanupPage(BatchPage):
             ("原因", lambda r: r.message),
             ("关联 XMP", lambda r: ", ".join(x.name for x in r.sidecars)),
             ("路径", lambda r: str(r.path)),
+            ("目标", lambda r: str(r.target or "")),
         ]
 
     def describe(self, p):
@@ -142,6 +157,10 @@ class RawCleanupPage(BatchPage):
         )
 
     def confirm(self, p):
+        if p.journal:
+            return dialogs.confirm_move(
+                self, self.describe(p) + "\n" + str(p.journal.parent)
+            )
         return dialogs.confirm_cleanup(
             self,
             f"{p.request.source_dir}\n{self.describe(p)}",

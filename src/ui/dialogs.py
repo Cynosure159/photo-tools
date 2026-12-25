@@ -56,3 +56,12 @@ def _confirm_dialog(
     )
     dialog.setDefaultButton(QMessageBox.StandardButton.No)
     return dialog.exec() == QMessageBox.StandardButton.Yes
+
+
+def confirm_move(parent, summary):
+    return _confirm_dialog(
+        parent=parent,
+        title="确认移动文件",
+        message=summary,
+        icon=QMessageBox.Icon.Question,
+    )

@@ -8,16 +8,32 @@ from src.infrastructure.scan import files, identity
 from src.models.batch import State
 from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
 from src.services.batch import Progress, execute
+from src.services.moves import batch_name, check_location, execute_moves
 
 
 def build_raw_cleanup_request(
-    *, selected_dir, source_dir, delete_mode, recursive=False, suffix="", paired=False
+    *,
+    selected_dir,
+    source_dir,
+    delete_mode,
+    recursive=False,
+    suffix="",
+    paired=False,
+    review=None,
+    with_xmp=False,
 ):
     selected_dir, source_dir = selected_dir.resolve(), source_dir.resolve()
     if delete_mode not in MODES or source_dir.is_relative_to(selected_dir):
         raise ValueError("请选择独立的成片和原片目录及有效的清理方式")
     return RawCleanupRequest(
-        selected_dir, source_dir, delete_mode, recursive, suffix, paired
+        selected_dir,
+        source_dir,
+        delete_mode,
+        recursive,
+        suffix,
+        paired,
+        review,
+        with_xmp and delete_mode == "review",
     )
 
 
@@ -43,6 +59,10 @@ def conversions(selected, stems, suffix):
 
 def generate_cleanup_preview(request, progress=None):
     progress = progress or Progress()
+    root = None
+    if request.delete_mode == "review":
+        check_location(request.review, request.source_dir, request.selected_dir)
+        root = request.review / batch_name()
     selected, unknown = exports(request, progress)
     all_files = files(
         request.source_dir, progress, request.recursive, [request.selected_dir]
@@ -107,19 +127,39 @@ def generate_cleanup_preview(request, progress=None):
                 message=message,
                 matches=paired,
                 mode=request.delete_mode,
+                target=root / path.relative_to(request.source_dir) if root else None,
                 size=stamp[-1],
                 identity=stamp,
                 sidecars=tuple(sidecars[path.parent, stem]),
             )
         )
+    if root and request.with_xmp:
+        linked = defaultdict(list)
+        for row in rows:
+            for sidecar in row.sidecars:
+                linked[sidecar].append(row.path)
+        for path, related in linked.items():
+            stamp = identity(path)
+            rows.append(
+                CleanupRow(
+                    path=path,
+                    identity=stamp,
+                    mode="review",
+                    related=tuple(related),
+                    message="跟随整组移动",
+                    size=stamp[-1],
+                    target=root / path.relative_to(request.source_dir),
+                )
+            )
     return CleanupPlan(
+        journal=root / "moves.jsonl" if root else None,
         request=request,
         records=tuple(rows),
         exports=selected,
         unknown=unknown,
         missing=tuple(missing),
         notice=block,
-    )
+    ).select(set(), False)
 
 
 def execute_cleanup(plan, progress=None):
@@ -129,6 +169,14 @@ def execute_cleanup(plan, progress=None):
         plan.unknown,
     ):
         raise ValueError("成片已变化，请重新预览并确认")
+
+    if plan.journal:
+
+        def check(row):
+            if row.related and any(p.exists() for p in row.related):
+                return "关联原片仍在原位置，保留旁车"
+
+        return execute_moves(plan, progress, check)
 
     def remove(row):
         if identity(row.path) != row.identity:
