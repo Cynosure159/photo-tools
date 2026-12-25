@@ -33,7 +33,7 @@ class TimeShiftPage(BatchPage):
 
     @property
     def compute(self):
-        return partial(generate_preview, cache=self.cache)
+        return partial(generate_preview, cache=self.cache, kept=frozenset(self.kept))
 
     def clear(self):
         self.cache = None

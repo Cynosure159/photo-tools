@@ -1,4 +1,3 @@
-from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -6,8 +5,8 @@ from src.infrastructure import photo_time
 from src.infrastructure.formats import is_supported_photo
 from src.infrastructure.jpeg import TAGS
 from src.infrastructure.scan import files, identity
-from src.models.batch import Plan, State
-from src.models.time_shift import NAMES, Change, TimeRow, TimeShiftRequest
+from src.models.batch import State
+from src.models.time_shift import NAMES, Change, TimePlan, TimeRow, TimeShiftRequest
 from src.services.batch import Progress, execute
 
 
@@ -103,7 +102,7 @@ def compute_change(t, key, req, path):
     return Change(key, before, None, State.SKIP, reason)
 
 
-def generate_preview(request, progress=None, cache=None):
+def generate_preview(request, progress=None, cache=None, kept=frozenset()):
     cache = cache or {}
     progress = progress or Progress()
     paths = (
@@ -153,6 +152,8 @@ def generate_preview(request, progress=None, cache=None):
                 t = photo_time.read_photo_timestamps(
                     path, exif=need_exif, external=external.get(path)
                 )
+            if target and target.exists():
+                raise ValueError("副本已存在")
             if request.body and request.body != t.camera:
                 records.append(
                     TimeRow(
@@ -182,20 +183,8 @@ def generate_preview(request, progress=None, cache=None):
         except (OSError, OverflowError, ValueError) as exc:
             row = TimeRow(path=path, target=target, state=State.SKIP, message=str(exc))
         records.append(row)
-    if request.output:
-        names = Counter(r.name.casefold() for r in records if r.editable)
-        records = [
-            replace(r, state=State.SKIP, message="副本重名，跳过")
-            if r.editable and (names[r.name.casefold()] > 1 or r.target.exists())
-            else r
-            for r in records
-        ]
-    result = Plan(request=request, records=tuple(records))
-    if cache:
-        return result.select(
-            {r.path for r in cache.values() if r.state == State.EXCLUDED}, False
-        )
-    return result
+    plan = TimePlan(request=request, records=tuple(records))
+    return plan.select(kept, False)
 
 
 def apply_changes(row):

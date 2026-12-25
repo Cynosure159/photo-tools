@@ -139,3 +139,19 @@ def test_field_scope_and_retention(app, tmp_path):
     page.bind(replace(p, records=(TimeRow(path=a, state=State.SKIP),)))
     page.bind(p)
     assert page.plan.records[0].state == State.EXCLUDED
+
+
+def test_copy_exclusion_before_collision(tmp_path):
+    paths = []
+    for group in "AB":
+        p = tmp_path / group / "a.jpg"
+        p.parent.mkdir()
+        p.touch()
+        paths.append(p)
+    req = TimeShiftRequest(
+        tuple(paths), None, timedelta(hours=1), ("modified",), output=tmp_path / "out"
+    )
+    assert generate_preview(req).process_count == 0
+    plan = generate_preview(req, kept={paths[0]})
+    assert plan.process_count == 1 and plan.records[1].status == "待执行"
+    assert plan.select({paths[0]}, True).process_count == 0

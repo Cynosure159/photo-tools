@@ -1,8 +1,9 @@
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from src.models.batch import LABEL, Row, State
+from src.models.batch import LABEL, Plan, Row, State
 
 NAMES = {
     "taken": "拍摄时间",
@@ -64,3 +65,25 @@ class TimeRow(Row):
 
     def details(self):
         return super().details() + "\n" + "\n".join(c.describe() for c in self.changes)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TimePlan(Plan):
+    def select(self, paths, enabled):
+        result = super().select(paths, enabled)
+        if not self.request.output:
+            return result
+        names = Counter(
+            r.name.casefold() for r in result.records if r.state == State.READY
+        )
+        if not any(n > 1 for n in names.values()):
+            return result
+        return replace(
+            result,
+            records=tuple(
+                replace(r, state=State.EXCLUDED, message="副本同名，请只勾选一个")
+                if r.state == State.READY and names[r.name.casefold()] > 1
+                else r
+                for r in result.records
+            ),
+        )
