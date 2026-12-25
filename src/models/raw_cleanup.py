@@ -15,6 +15,7 @@ class RawCleanupRequest:
 
 @dataclass(frozen=True, kw_only=True)
 class CleanupRow(Row):
+    identity: tuple[int, ...]
     matches: tuple[Path, ...] = ()
     mode: str = "trash"
 

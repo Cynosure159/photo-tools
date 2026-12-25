@@ -39,6 +39,9 @@ def test_sort_search_exclude(app, photos, monkeypatch):
     page.bulk[2].click()
     page.search.clear()
     assert page.plan.process_count == 1
+    assert [
+        r.name for r in page.plan.records if r.editable and r.status == "待执行"
+    ] == ["a.ARW"]
     page.bulk[1].click()
     assert not page.run_button.isEnabled()
     page.search.setText("a.ARW")
@@ -86,3 +89,39 @@ def test_unknown_and_new_exports(photos):
     with pytest.raises(ValueError, match="重新预览"):
         execute_cleanup(p)
     assert (source / "c.ARW").exists()
+
+
+def test_repreview_retains_manual_choices(app, photos, monkeypatch):
+    selected, source = photos
+    (selected / "b.jpg").touch()
+    page = RawCleanupPage()
+    page.selected.setText(str(selected))
+    page.source.setText(str(source))
+    page.generate()
+    settle(page)
+    page.select({source / "c.ARW"}, False)
+    page.search.setText("a.ARW")
+    (selected / "a.jpg").touch()
+    monkeypatch.setattr(page, "confirm", lambda p: True)
+    monkeypatch.setattr(
+        "src.tasks.raw_cleanup.send2trash", lambda path: pytest.fail(path)
+    )
+    page.run_plan()
+    settle(page)
+    assert "重新预览" in page.summary.text()
+    page.generate()
+    settle(page)
+    assert not page.plan.process_count
+
+
+def test_replaced_file(photos):
+    selected, source = photos
+    (selected / "b.jpg").touch()
+    p = generate_cleanup_preview(
+        build_raw_cleanup_request(
+            selected_dir=selected, source_dir=source, delete_mode="permanent"
+        )
+    )
+    (source / "a.ARW").write_bytes(b"replacement")
+    assert execute_cleanup(p).failed == 1
+    assert (source / "a.ARW").exists()

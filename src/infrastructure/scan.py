@@ -2,6 +2,11 @@ import os
 from pathlib import Path
 
 
+def identity(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
 def files(directory, progress):
     paths = []
     with os.scandir(directory) as entries:

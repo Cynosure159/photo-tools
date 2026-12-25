@@ -19,6 +19,8 @@ class RawCleanupPage(BatchPage):
         super().__init__()
         self.selected = self.folder("成片目录")
         self.source = self.folder("原片目录")
+        self.kept = set()
+        self.source.textChanged.connect(self.kept.clear)
         self.mode = QComboBox()
         for key, title in MODES.items():
             self.mode.addItem(title, key)
@@ -38,7 +40,17 @@ class RawCleanupPage(BatchPage):
             else "可在系统废纸篓或回收站还原，清空前仍占用空间"
         )
 
+    def select(self, paths, enabled):
+        affected = {r.path for r in self.plan.records if r.editable and r.path in paths}
+        if enabled:
+            self.kept.difference_update(affected)
+        else:
+            self.kept.update(affected)
+        super().select(paths, enabled)
+
     def bind(self, p):
+        if p and self.kept and not p.finished:
+            p = p.select(self.kept, False)
         super().bind(p)
         self.unpaired.setPlainText(
             "\n".join(
@@ -69,8 +81,8 @@ class RawCleanupPage(BatchPage):
     def describe(self, p):
         size = sum(r.size for r in p.records if r.state is State.READY)
         return (
-            f"原片 {p.total}"
-            f" · 匹配成片 {len(p.exports) - len(p.missing)}/{len(p.exports)}"
+            f"仅当前层 · 原片 {p.total} · 待核对 {p.count(State.REVIEW)}"
+            f" · 原批匹配成片 {len(p.exports) - len(p.missing)}/{len(p.exports)}"
             f" · 未配 {len(p.missing)}"
             f" · 未知 {len(p.unknown)}"
             f" · 保留 {p.keep_count}"

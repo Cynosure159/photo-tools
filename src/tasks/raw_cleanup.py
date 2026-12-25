@@ -4,7 +4,7 @@ from dataclasses import replace
 from send2trash import send2trash
 
 from src.infrastructure.photo_time import is_supported_photo
-from src.infrastructure.scan import files
+from src.infrastructure.scan import files, identity
 from src.models.batch import State
 from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
 from src.services.batch import Progress, execute
@@ -51,6 +51,7 @@ def generate_cleanup_preview(request, progress=None):
             state, message = State.REVIEW, block
         else:
             state, message = State.READY, "未匹配"
+        stamp = identity(path)
         rows.append(
             CleanupRow(
                 path=path,
@@ -58,7 +59,8 @@ def generate_cleanup_preview(request, progress=None):
                 message=message,
                 matches=matches,
                 mode=request.delete_mode,
-                size=path.stat().st_size,
+                size=stamp[-1],
+                identity=stamp,
             )
         )
     return CleanupPlan(
@@ -80,6 +82,8 @@ def execute_cleanup(plan, progress=None):
         raise ValueError("成片已变化，请重新预览并确认")
 
     def remove(row):
+        if identity(row.path) != row.identity:
+            raise ValueError("原片已变化，请重新预览")
         if row.mode == "trash":
             send2trash(str(row.path))
         elif row.mode == "permanent":
