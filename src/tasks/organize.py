@@ -31,9 +31,15 @@ def destination_plan(request, rows, progress):
         if target.exists() or destinations[str(target).casefold()] > 1:
             return replace(row, state=State.SKIP, message="目标重名，跳过")
         if target.parent not in sidecars:
-            sidecars[target.parent] = sidecar_index(
-                target.parent.iterdir() if target.parent.exists() else []
-            )
+            folder = target.parent
+            while not folder.exists() and folder != folder.parent:
+                folder = folder.parent
+            if not folder.is_dir():
+                return replace(
+                    row, state=State.REVIEW, message=f"目录被文件占用：{folder}"
+                )
+            entries = folder.iterdir() if folder == target.parent else ()
+            sidecars[target.parent] = sidecar_index(entries)
         if associated(target, sidecars[target.parent]):
             return replace(row, state=State.SKIP, message="目标已有旁车，跳过")
         return row

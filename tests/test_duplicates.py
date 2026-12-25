@@ -87,3 +87,36 @@ def test_group_reads_and_retry(tmp_path, monkeypatch, app):
     stop = Progress()
     stop.stop.set()
     assert "重复组 1" in DuplicatesPage().describe(retry(move_duplicates(plan, stop)))
+
+
+def test_cross_block_reads_and_missing_attributes(tmp_path, monkeypatch):
+    from collections import Counter
+    from pathlib import Path
+
+    from src.tasks import duplicates
+
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    out.mkdir()
+    for name, suffix in [("a", b"0"), ("b", b"1"), ("c", b"1"), ("d", b"2")]:
+        (src / f"{name}.arw").write_bytes(b"x" * BLOCK + suffix)
+    (src / "a.xmp").touch()
+    stat, read = duplicates.identity, Path.open
+    calls = Counter()
+
+    def identify(path):
+        if path.name == "a.arw":
+            raise PermissionError("occupied")
+        return stat(path)
+
+    def opened(path, *args, **kwargs):
+        calls[path.name] += 1
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(duplicates, "identity", identify)
+    monkeypatch.setattr(Path, "open", opened)
+    result = duplicate_preview(DuplicateRequest(src, out))
+    assert calls == {"b.arw": 2, "c.arw": 2, "d.arw": 2}
+    assert result.records[0].state == State.REVIEW
+    assert result.records[0].sidecars == (src / "a.xmp",)
+    assert [r.name for r in result.records if r.state == State.READY] == ["c.arw"]
