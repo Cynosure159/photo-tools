@@ -113,10 +113,13 @@ class TimeShiftPage(BatchPage):
             ),
         )
         self.body = QLineEdit()
-        self.body.setPlaceholderText("指定机型和序列号，缺序列号时按机型分组")
+        self.body.setPlaceholderText("指定机型和序列号，无序列号请选文件组")
         self.body.textChanged.connect(self.clear)
         self.same = QCheckBox("仅参照机身")
         self.same.setChecked(True)
+        self.body.textChanged.connect(
+            lambda value: self.same.setDisabled(bool(value.strip()))
+        )
         self.same.toggled.connect(self.clear)
         self.follow = QCheckBox("文件修改时间跟随拍摄时间")
         self.follow.toggled.connect(self.clear)
@@ -182,7 +185,7 @@ class TimeShiftPage(BatchPage):
             reference=ref,
             correct=self.correct.dateTime().toPyDateTime().replace(microsecond=0),
             body="@reference"
-            if ref and self.same.isChecked()
+            if ref and self.same.isChecked() and not self.body.text().strip()
             else self.body.text().strip(),
             follow=self.follow.isChecked(),
             selected_files=self.paths,
@@ -232,8 +235,13 @@ class TimeShiftPage(BatchPage):
             times = [c.before for c in values]
             days = sum(c.before.date() != c.after.date() for c in values)
             span = f"{min(times)} 至 {max(times)} · 跨日 {days} 张"
+        shift = f"{'提前' if seconds < 0 else '推迟'} {hours} 时 {minute} 分 {sec} 秒"
+        if p.request.follow:
+            if p.request.fields == ("modified",):
+                shift = ""
+            shift += " 文件修改时间跟随拍摄时间"
         return (
-            f"{'提前' if seconds < 0 else '推迟'} {hours} 时 {minute} 分 {sec} 秒 "
+            f"{shift} "
             f"· {p.request.body or '文件组'} · {span} · "
             f"共 {p.total} 张 · 将修改 {p.process_count} 张 · "
             f"{', '.join(NAMES[k] for k in p.request.fields)}"

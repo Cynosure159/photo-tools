@@ -103,7 +103,7 @@ def read_photo_timestamps(path, exif=True, external=None):
     if external:
         return PhotoTimestamps(
             *attrs,
-            parse(external["DateTimeOriginal"]),
+            parse(external.get("DateTimeOriginal")),
             camera=camera_name(external.get("Model"), external.get("SerialNumber")),
         )
     if not exif:
@@ -223,7 +223,7 @@ def write_photo(path, target, changes):
 
 
 def camera_name(model, serial):
-    return " ".join(str(x).strip() for x in (model, serial) if x)
+    return " ".join(str(x).strip() for x in (model, serial) if x) if serial else ""
 
 
 def camera_metadata(paths, progress):
@@ -245,7 +245,9 @@ def camera_metadata(paths, progress):
             ]
             proc = subprocess.run(cmd, capture_output=True, timeout=30)
             for item in json.loads(proc.stdout):
-                if "DateTimeOriginal" in item:
+                if any(
+                    k in item for k in ("Model", "SerialNumber", "DateTimeOriginal")
+                ):
                     result[Path(item["SourceFile"])] = item
         except (OSError, ValueError, subprocess.TimeoutExpired):
             continue

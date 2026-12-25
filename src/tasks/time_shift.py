@@ -141,14 +141,11 @@ def generate_preview(request, progress=None, cache=None):
             offset=offset,
             body=ref.camera if request.body == "@reference" else request.body,
         )
-    names = Counter(p.name.casefold() for p in paths)
     records = []
     for i, path in enumerate(paths, 1):
         progress.scan(i, path)
         target = request.output / path.name if request.output else None
         try:
-            if target and (target.exists() or names[path.name.casefold()] > 1):
-                raise ValueError("副本重名，跳过")
             if path in cache and cache[path].timestamps:
                 t, stamp = cache[path].timestamps, cache[path].stamp
             else:
@@ -175,12 +172,24 @@ def generate_preview(request, progress=None, cache=None):
                 changes=changes,
                 timestamps=t,
                 stamp=stamp,
-                state=State.READY if ready else State.SKIP,
+                state=State.READY
+                if ready
+                else State.REVIEW
+                if request.follow and not t.taken_at
+                else State.SKIP,
                 message=" · ".join(c.reason for c in changes if c.reason),
             )
         except (OSError, OverflowError, ValueError) as exc:
             row = TimeRow(path=path, target=target, state=State.SKIP, message=str(exc))
         records.append(row)
+    if request.output:
+        names = Counter(r.name.casefold() for r in records if r.editable)
+        records = [
+            replace(r, state=State.SKIP, message="副本重名，跳过")
+            if r.editable and (names[r.name.casefold()] > 1 or r.target.exists())
+            else r
+            for r in records
+        ]
     result = Plan(request=request, records=tuple(records))
     if cache:
         return result.select(
@@ -214,7 +223,12 @@ def apply_changes(row):
         try:
             if error and (c.field in TAGS or (row.target and not copied)):
                 raise OSError(error)
-            if c.field == "modified" and c.reason == "跟随拍摄时间" and error:
+            if (
+                c.field == "modified"
+                and c.reason == "跟随拍摄时间"
+                and error
+                and "taken" in changes
+            ):
                 raise OSError("拍摄时间写入失败")
             if c.field == "modified":
                 photo_time.set_modified_time(path, c.after)
@@ -253,7 +267,13 @@ def retry_time(plan):
         if row.state not in (State.FAILED, State.PENDING, State.PARTIAL):
             continue
         todo = tuple(
-            replace(c, state=State.READY)
+            replace(
+                c,
+                state=State.READY,
+                reason="跟随拍摄时间"
+                if plan.request.follow and c.field == "modified"
+                else "",
+            )
             for c in row.changes
             if c.state in (State.FAILED, State.READY)
         )

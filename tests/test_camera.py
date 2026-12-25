@@ -53,3 +53,58 @@ def test_camera_formats(tmp_path):
         TimeShiftRequest(tuple(paths), None, timedelta(hours=1), ("modified", "taken"))
     )
     assert all(r.changes[0].after and not r.changes[1].after for r in plan.records)
+
+
+def test_repeat_error_follow(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from src.tasks.time_shift import retry_time
+    from tests.test_metadata import sample
+
+    p = tmp_path / "x.jpg"
+    sample(p)
+    plan = generate_preview(
+        TimeShiftRequest(
+            (p,), None, timedelta(hours=1), ("taken", "modified"), follow=True
+        )
+    )
+    with monkeypatch.context() as m:
+        m.setattr(
+            "src.infrastructure.photo_time.write_photo",
+            Mock(side_effect=OSError("busy")),
+        )
+        spy = Mock()
+        m.setattr("src.infrastructure.photo_time.set_modified_time", spy)
+        for _ in range(2):
+            plan = retry_time(execute_time_shift(plan))
+        spy.assert_not_called()
+    result = execute_time_shift(plan)
+    assert result.succeeded and "失败" not in result.records[0].message
+
+
+def test_body_before_copy_collision(tmp_path, app):
+    from src.infrastructure.photo_time import camera_name
+    from src.ui.time_shift_page import TimeShiftPage
+
+    assert not camera_name("CAM", None)
+    paths = []
+    for serial in "AB":
+        path = tmp_path / serial / "a.jpg"
+        path.parent.mkdir()
+        Image.new("RGB", (8, 8)).save(
+            path,
+            exif=piexif.dump(
+                {
+                    "0th": {272: b"CAM"},
+                    "Exif": {42033: serial.encode(), 36867: b"2024:02:02 00:03:26"},
+                }
+            ),
+        )
+        paths.append(path)
+    page = TimeShiftPage()
+    page.set_files(paths)
+    page.output.setText(str(tmp_path / "out"))
+    page.body.setText("CAM A")
+    page.reference.setText(str(paths[1]))
+    plan = generate_preview(page.request())
+    assert plan.process_count == 1 and plan.records[0].editable
