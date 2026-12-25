@@ -71,7 +71,7 @@ class TimeShiftPage(BatchPage):
         self.inputs.setDisabled(retrying or bool(self.job))
         self.preview.setText("新建批次" if retrying else "生成预览")
         if plan and not plan.finished and not retrying:
-            self.cache = {r.path: r for r in plan.records}
+            self.cache = plan
         elif plan:
             self.cache = None
 

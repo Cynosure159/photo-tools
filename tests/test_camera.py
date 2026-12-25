@@ -230,3 +230,69 @@ def test_changed_camera_source(tmp_path, monkeypatch, reference):
         assert read_photo_timestamps(good, exif=False).modified_at == datetime(
             2024, 1, 3, 1, 2, 3
         )
+
+
+@pytest.mark.parametrize("include_reference", [False, True])
+def test_cached_preview_rejects_changed_reference(tmp_path, app, include_reference):
+    from PyQt6.QtCore import QDateTime
+
+    from src.ui.time_shift_page import TimeShiftPage
+    from tests.conftest import settle
+    from tests.test_metadata import sample
+
+    ref, other = tmp_path / "ref.jpg", tmp_path / "other.jpg"
+    sample(ref)
+    sample(other)
+    page = TimeShiftPage()
+    page.set_files([ref, other] if include_reference else [other])
+    page.same.setChecked(False)
+    page.reference.setText(str(ref))
+    page.correct.setDateTime(QDateTime(datetime(2021, 2, 3, 4, 10, 6)))
+    page.generate()
+    settle(page)
+    assert page.plan.request.offset == timedelta(minutes=5)
+    replacement = tmp_path / "new.jpg"
+    Image.new("RGB", (8, 8)).save(
+        replacement, exif=piexif.dump({"Exif": {36867: b"2021:02:03 03:05:06"}})
+    )
+    replacement.replace(ref)
+    for _ in range(2):
+        page.generate()
+        settle(page)
+        assert page.plan is None and not page.run_button.isEnabled()
+        assert "参照照片已变化" in page.summary.text()
+    page.refresh_input()
+    settle(page)
+    assert page.plan.request.offset == timedelta(minutes=65)
+    assert read_photo_timestamps(other).taken_at.hour == 4
+
+
+def test_cached_changed_camera_stays_on_hold(tmp_path, monkeypatch, app):
+    from src.models.batch import State
+    from src.ui.time_shift_page import TimeShiftPage
+    from tests.conftest import settle
+
+    path = tmp_path / "a.CR3"
+    path.touch()
+    calls = []
+
+    def read(paths, progress):
+        calls.append(tuple(paths))
+        if len(calls) == 1:
+            path.write_bytes(b"replacement")
+        return {path: {"DateTimeOriginal": "2024:01:01 01:02:03"}}
+
+    monkeypatch.setattr("src.infrastructure.photo_time.camera_metadata", read)
+    page = TimeShiftPage()
+    page.set_files([path])
+    page.fields["modified"].setChecked(True)
+    for hours in (1, 2):
+        page.amounts[1].setValue(hours)
+        page.generate()
+        settle(page)
+        assert page.plan.records[0].state == State.REVIEW
+        assert not page.run_button.isEnabled()
+    assert len(calls) == 1
+    page.refresh_input()
+    settle(page)
+    assert len(calls) == 2 and page.plan.process_count == 1

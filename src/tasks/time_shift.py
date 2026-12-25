@@ -102,11 +102,13 @@ def compute_change(t, key, req, path):
     return Change(key, before, None, State.SKIP, reason)
 
 
-def generate_preview(request, progress=None, cache=None, kept=frozenset()):
-    cache = cache or {}
+def generate_preview(
+    request, progress=None, cache: TimePlan | None = None, kept=frozenset()
+):
+    previous = {r.path: r for r in cache.records} if cache else {}
     progress = progress or Progress()
     paths = (
-        tuple(cache)
+        tuple(previous)
         or request.paths
         or tuple(p for p in files(request.directory, progress) if is_supported_photo(p))
     )
@@ -120,7 +122,7 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
     stamps = {}
     if need_exif:
         for i, path in enumerate(paths, 1):
-            if path in cache or FORMATS.get(path.suffix.lower()) != CAMERA:
+            if path in previous or FORMATS.get(path.suffix.lower()) != CAMERA:
                 continue
             progress.scan(i, path)
             try:
@@ -130,8 +132,12 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
         if request.reference and request.reference not in stamps:
             stamps[request.reference] = identity(request.reference)
     external = photo_time.camera_metadata(stamps, progress) if stamps else {}
+    reference_stamp = ()
     if request.reference:
-        if identity(request.reference) != stamps[request.reference]:
+        reference_stamp = identity(request.reference)
+        if reference_stamp != stamps[request.reference] or (
+            cache and cache.reference_stamp != reference_stamp
+        ):
             raise ValueError("参照照片已变化，请重新读盘")
         ref = photo_time.read_photo_timestamps(
             request.reference, external=external.get(request.reference)
@@ -153,8 +159,12 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
         progress.scan(i, path)
         target = request.output / path.name if request.output else None
         try:
-            if path in cache and cache[path].timestamps:
-                t, stamp = cache[path].timestamps, cache[path].stamp
+            if path in previous:
+                saved = previous[path]
+                if saved.timestamps is None:
+                    records.append(saved)
+                    continue
+                t, stamp = saved.timestamps, saved.stamp
             else:
                 stamp = identity(path)
                 if path in stamps and stamp != stamps[path]:
@@ -200,7 +210,9 @@ def generate_preview(request, progress=None, cache=None, kept=frozenset()):
         except (OSError, OverflowError, ValueError) as exc:
             row = TimeRow(path=path, target=target, state=State.SKIP, message=str(exc))
         records.append(row)
-    plan = TimePlan(request=request, records=tuple(records))
+    plan = TimePlan(
+        request=request, records=tuple(records), reference_stamp=reference_stamp
+    )
     return plan.select(kept, False)
 
 

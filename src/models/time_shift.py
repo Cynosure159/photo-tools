@@ -69,6 +69,8 @@ class TimeRow(Row):
 
 @dataclass(frozen=True, kw_only=True)
 class TimePlan(Plan):
+    reference_stamp: tuple = ()
+
     def select(self, paths, enabled):
         result = super().select(paths, enabled)
         if not self.request.output:
