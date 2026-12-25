@@ -34,6 +34,7 @@ class Change:
     after: datetime | None
     state: State = State.READY
     reason: str = ""
+    follow: bool = False
 
     def describe(self):
         return (

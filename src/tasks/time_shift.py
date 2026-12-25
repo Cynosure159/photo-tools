@@ -83,7 +83,7 @@ def compute_change(t, key, req, path):
         after = t.taken_at
         if "taken" in req.fields and photo_time.supports_taken_time_write(path):
             after += req.offset
-        return Change(key, before, after, reason="跟随拍摄时间")
+        return Change(key, before, after, reason="跟随拍摄时间", follow=True)
     source = before
     reason = ""
     if key == "taken" and before is None and req.fill and not t.error:
@@ -223,12 +223,7 @@ def apply_changes(row):
         try:
             if error and (c.field in TAGS or (row.target and not copied)):
                 raise OSError(error)
-            if (
-                c.field == "modified"
-                and c.reason == "跟随拍摄时间"
-                and error
-                and "taken" in changes
-            ):
+            if c.field == "modified" and c.follow and error and "taken" in changes:
                 raise OSError("拍摄时间写入失败")
             if c.field == "modified":
                 photo_time.set_modified_time(path, c.after)

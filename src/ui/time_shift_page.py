@@ -16,6 +16,7 @@ from src.infrastructure.formats import file_filter
 from src.infrastructure.photo_time import (
     supports_created_time_write,
 )
+from src.models.batch import State
 from src.models.time_shift import NAMES
 from src.tasks.time_shift import (
     build_time_shift_request,
@@ -51,7 +52,19 @@ class TimeShiftPage(BatchPage):
             return
         self.start(self.compute, request)
 
+    def select(self, paths, enabled):
+        affected = {r.path for r in self.plan.records if r.editable and r.path in paths}
+        if enabled:
+            self.kept.difference_update(affected)
+        else:
+            self.kept.update(affected)
+        super().select(paths, enabled)
+
     def bind(self, plan):
+        if plan and plan.finished:
+            self.kept.clear()
+        if plan and self.kept:
+            plan = plan.select(self.kept, False)
         super().bind(plan)
         retrying = bool(plan and not plan.finished and plan.notice)
         self.inputs.setDisabled(retrying or bool(self.job))
@@ -73,6 +86,7 @@ class TimeShiftPage(BatchPage):
 
     def __init__(self):
         super().__init__()
+        self.kept = set()
         self.paths = ()
         self.source = self.folder("照片目录")
         self.source.textChanged.connect(lambda: self.set_files(()))
@@ -163,6 +177,7 @@ class TimeShiftPage(BatchPage):
                 self.body.setText(t.camera)
 
     def set_files(self, paths):
+        self.kept.clear()
         self.paths = tuple(paths)
         self.file_count.setText(f"已选 {len(paths)} 张" if paths else "使用目录")
         self.clear()
@@ -222,29 +237,32 @@ class TimeShiftPage(BatchPage):
         seconds = int(p.request.offset.total_seconds())
         minutes, sec = divmod(abs(seconds), 60)
         hours, minute = divmod(minutes, 60)
-        values = [
-            r.changes[0]
-            for r in p.records
-            if r.status == "待执行"
-            and r.changes
-            and r.changes[0].before
-            and r.changes[0].after
-        ]
-        span = ""
-        if values:
-            times = [c.before for c in values]
-            days = sum(c.before.date() != c.after.date() for c in values)
-            span = f"{min(times)} 至 {max(times)} · 跨日 {days} 张"
+        fields = {}
+        times = []
+        days = 0
+        for row in p.records:
+            if row.state is not State.READY:
+                continue
+            crosses = False
+            for c in row.changes:
+                if c.state is not State.READY:
+                    continue
+                fields[c.field] = fields.get(c.field, 0) + 1
+                if c.before:
+                    times.append(c.before)
+                    crosses |= c.before.date() != c.after.date()
+            days += crosses
+        span = f"{min(times)} 至 {max(times)} · 跨日 {days} 张" if times else ""
         shift = f"{'提前' if seconds < 0 else '推迟'} {hours} 时 {minute} 分 {sec} 秒"
-        if p.request.follow:
-            if p.request.fields == ("modified",):
+        if p.request.follow and "modified" in fields:
+            if len(fields) == 1:
                 shift = ""
             shift += " 文件修改时间跟随拍摄时间"
         return (
             f"{shift} "
             f"· {p.request.body or '文件组'} · {span} · "
             f"共 {p.total} 张 · 将修改 {p.process_count} 张 · "
-            f"{', '.join(NAMES[k] for k in p.request.fields)}"
+            f"{', '.join(NAMES[k] + str(n) + '张' for k, n in fields.items())}"
             f" · {p.request.output or '原地修改'}"
         )
 

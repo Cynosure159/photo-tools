@@ -108,3 +108,34 @@ def test_body_before_copy_collision(tmp_path, app):
     page.reference.setText(str(paths[1]))
     plan = generate_preview(page.request())
     assert plan.process_count == 1 and plan.records[0].editable
+
+
+def test_field_scope_and_retention(app, tmp_path):
+    from dataclasses import replace
+
+    from src.models.batch import Plan, State
+    from src.models.time_shift import Change, TimeRow
+    from src.ui.time_shift_page import TimeShiftPage
+
+    page = TimeShiftPage()
+    a, b = tmp_path / "a.jpg", tmp_path / "b.jpg"
+    t = datetime(2024, 2, 2, 23)
+    x = Change("taken", t, t)
+    y = Change("modified", t, t + timedelta(hours=2))
+    req = TimeShiftRequest(
+        (a, b), None, timedelta(hours=2), ("taken", "modified"), follow=True
+    )
+    p = Plan(
+        request=req,
+        records=(TimeRow(path=a, changes=(x, y)), TimeRow(path=b, changes=(y,))),
+    )
+    assert "跨日 2 张" in page.describe(p)
+    assert "跟随" not in page.describe(
+        replace(p, records=(TimeRow(path=a, changes=(x,)),))
+    )
+    page.bind(p)
+    page.select({a}, False)
+    assert "拍摄时间1张" not in page.describe(page.plan)
+    page.bind(replace(p, records=(TimeRow(path=a, state=State.SKIP),)))
+    page.bind(p)
+    assert page.plan.records[0].state == State.EXCLUDED
