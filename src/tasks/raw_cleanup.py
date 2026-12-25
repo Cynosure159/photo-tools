@@ -83,7 +83,7 @@ def execute_cleanup(plan, progress=None):
 
     def remove(row):
         if identity(row.path) != row.identity:
-            raise ValueError("原片已变化，请重新预览")
+            return replace(row, state=State.REVIEW, message="原片已变化，请重新预览")
         if row.mode == "trash":
             send2trash(str(row.path))
         elif row.mode == "permanent":

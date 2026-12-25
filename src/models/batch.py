@@ -49,6 +49,10 @@ class Row:
     def editable(self):
         return self.state in (State.READY, State.EXCLUDED)
 
+    @property
+    def retryable(self):
+        return self.state in RETRY
+
     def details(self):
         return f"{self.path}\n{self.target or ''}\n{self.message}"
 

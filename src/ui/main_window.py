@@ -1,19 +1,59 @@
-from __future__ import annotations
-
-from PyQt6.QtWidgets import QMainWindow, QTabWidget
+from PyQt6.QtWidgets import QMainWindow, QMessageBox, QTabWidget
 
 from src.ui.raw_cleanup_page import RawCleanupPage
 from src.ui.time_shift_page import TimeShiftPage
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
-        super().__init__()
+    closing = False
 
+    def __init__(self):
+        super().__init__()
         self.setWindowTitle("photo-tools")
         self.resize(1280, 800)
+        self.tabs = QTabWidget()
+        self.setCentralWidget(self.tabs)
+        for page, title in (
+            (TimeShiftPage(), "照片校时"),
+            (RawCleanupPage(), "原片筛选"),
+        ):
+            self.tabs.addTab(page, title)
+            page.busyChanged.connect(self.busy)
 
-        tabs = QTabWidget()
-        tabs.addTab(TimeShiftPage(), "时间修改")
-        tabs.addTab(RawCleanupPage(), "原片筛选")
-        self.setCentralWidget(tabs)
+    def busy(self, running):
+        active = self.sender()
+        for i in range(self.tabs.count()):
+            page = self.tabs.widget(i)
+            if page != active:
+                self.tabs.setTabEnabled(i, not running)
+                if (
+                    not running
+                    and active.plan
+                    and active.plan.finished
+                    and page.plan
+                    and not page.plan.finished
+                ):
+                    page.clear()
+        if self.closing and not running:
+            self.close()
+
+    def closeEvent(self, event):
+        page = self.tabs.currentWidget()
+        if page.job:
+            event.ignore()
+            dialog = QMessageBox(self)
+            dialog.setText("任务进行中，如何关闭窗口？")
+            stop = dialog.addButton(
+                "完成当前文件后停止", QMessageBox.ButtonRole.DestructiveRole
+            )
+            wait = dialog.addButton("等待任务完成", QMessageBox.ButtonRole.AcceptRole)
+            dialog.addButton(QMessageBox.StandardButton.Cancel)
+            dialog.exec()
+            if dialog.clickedButton() in (stop, wait):
+                self.closing = True
+                if page.job is None:
+                    self.close()
+                elif dialog.clickedButton() == stop:
+                    page.cancel()
+            return
+        super().closeEvent(event)

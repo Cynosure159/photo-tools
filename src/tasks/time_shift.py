@@ -1,249 +1,177 @@
-from __future__ import annotations
-
-from datetime import datetime, timedelta
-from pathlib import Path
+from collections import Counter
+from dataclasses import replace
+from datetime import timedelta
 
 from src.infrastructure import photo_time
-from src.infrastructure.photo_time import (
-    read_photo_timestamps,
-    scan_photo_files,
-    supports_created_time_write,
-    supports_taken_time_write,
-)
-from src.models.time_shift import (
-    TimeShiftExecutionRecord,
-    TimeShiftExecutionResult,
-    TimeShiftPreviewRecord,
-    TimeShiftRequest,
-)
-
-TIME_UPDATE_OPERATIONS = (
-    (
-        "update_taken_at",
-        "after_taken_at",
-        "拍摄时间已写入",
-        "拍摄时间失败",
-        "set_taken_time",
-    ),
-    (
-        "update_modified_at",
-        "after_modified_at",
-        "修改时间已写入",
-        "修改时间失败",
-        "set_modified_time",
-    ),
-    (
-        "update_created_at",
-        "after_created_at",
-        "创建时间已写入",
-        "创建时间失败",
-        "set_created_time",
-    ),
-)
+from src.infrastructure.jpeg import TAGS
+from src.infrastructure.scan import files
+from src.models.batch import Plan, State
+from src.models.time_shift import NAMES, Change, TimeRow, TimeShiftRequest
+from src.services.batch import Progress, execute
 
 
 def build_time_shift_request(
     *,
-    selected_files: list[Path],
-    selected_directory: Path | None,
-    offset_days: int,
-    offset_hours: int,
-    offset_minutes: int,
-    offset_seconds: int,
-    update_created_at: bool,
-    update_modified_at: bool,
-    update_taken_at: bool,
-) -> TimeShiftRequest:
-    if selected_files:
-        paths = tuple(selected_files)
-    else:
-        assert selected_directory is not None
-        paths = tuple(scan_photo_files(selected_directory))
-
+    selected_files,
+    selected_directory,
+    offset_days,
+    offset_hours,
+    offset_minutes,
+    offset_seconds,
+    update_created_at,
+    update_modified_at,
+    update_taken_at,
+    extra=(),
+    output=None,
+    fill="",
+):
+    offset = timedelta(
+        days=offset_days,
+        hours=offset_hours,
+        minutes=offset_minutes,
+        seconds=offset_seconds,
+    )
+    fields = (
+        tuple(
+            k
+            for k, v in (
+                ("taken", update_taken_at),
+                ("modified", update_modified_at),
+                ("created", update_created_at),
+            )
+            if v
+        )
+        + extra
+    )
+    if not fields or not offset:
+        raise ValueError("请勾选字段并设置非零偏移")
     return TimeShiftRequest(
-        paths=paths,
-        offset=timedelta(
-            days=offset_days,
-            hours=offset_hours,
-            minutes=offset_minutes,
-            seconds=offset_seconds,
-        ),
-        update_created_at=update_created_at,
-        update_modified_at=update_modified_at,
-        update_taken_at=update_taken_at,
+        tuple(dict.fromkeys(selected_files)),
+        selected_directory,
+        offset,
+        fields,
+        output,
+        fill,
     )
 
 
-def generate_preview(request: TimeShiftRequest) -> list[TimeShiftPreviewRecord]:
-    return [_build_preview_record(path, request) for path in request.paths]
+def change(t, key, req, path):
+    before = getattr(t, key + "_at")
+    source = before
+    reason = ""
+    if key == "taken" and before is None and req.fill and not t.error:
+        source = getattr(t, req.fill + "_at")
+        reason = "补自" + NAMES[req.fill]
+    if key in TAGS and not photo_time.supports_taken_time_write(path):
+        reason = "此格式 EXIF 只读"
+    elif key == "created" and not photo_time.supports_created_time_write():
+        reason = "本平台创建时间只读"
+    elif source is None:
+        reason = t.error or "缺少" + NAMES[key]
+    else:
+        after = source + req.offset
+        if key in TAGS:
+            after = after.replace(microsecond=0)
+        return Change(key, before, after, reason=reason)
+    return Change(key, before, None, State.SKIP, reason)
 
 
-def execute_time_shift(
-    request: TimeShiftRequest,
-    preview_records: list[TimeShiftPreviewRecord],
-) -> TimeShiftExecutionResult:
-    preview_by_path = {record.path: record for record in preview_records}
-    execution_records: list[TimeShiftExecutionRecord] = []
-    succeeded = 0
-    failed = 0
-    skipped = 0
-
-    for path in request.paths:
-        preview_record = preview_by_path[path]
-        if preview_record.status == "不可执行":
-            execution_records.append(
-                TimeShiftExecutionRecord(
-                    path=path,
-                    status="跳过",
-                    message=preview_record.message,
-                )
+def generate_preview(request, progress=None):
+    progress = progress or Progress()
+    paths = request.paths or tuple(
+        p
+        for p in files(request.directory, progress)
+        if photo_time.is_supported_photo(p)
+    )
+    names = Counter(p.name.casefold() for p in paths)
+    records = []
+    for i, path in enumerate(paths, 1):
+        progress.scan(i, path)
+        target = request.output / path.name if request.output else None
+        try:
+            if target and (target.exists() or names[path.name.casefold()] > 1):
+                raise ValueError("副本重名，跳过")
+            t = photo_time.read_photo_timestamps(
+                path, exif=bool(TAGS.keys() & set(request.fields))
             )
-            skipped += 1
-            continue
-
-        messages: list[str] = []
-        errors: list[str] = []
-
-        for (
-            should_update_attr,
-            value_attr,
-            success_message,
-            failure_prefix,
-            writer_name,
-        ) in TIME_UPDATE_OPERATIONS:
-            _apply_time_update(
-                should_update=getattr(request, should_update_attr),
-                value=getattr(preview_record, value_attr),
+            changes = tuple(change(t, key, request, path) for key in request.fields)
+            ready = any(c.state == State.READY for c in changes)
+            row = TimeRow(
                 path=path,
-                success_message=success_message,
-                failure_prefix=failure_prefix,
-                writer=getattr(photo_time, writer_name),
-                messages=messages,
-                errors=errors,
+                target=target,
+                changes=changes,
+                state=State.READY if ready else State.SKIP,
+                message=" · ".join(c.reason for c in changes if c.reason),
             )
+        except (OSError, OverflowError, ValueError) as exc:
+            row = TimeRow(path=path, target=target, state=State.SKIP, message=str(exc))
+        records.append(row)
+    return Plan(request=request, records=tuple(records))
 
-        execution_record = _build_execution_record(path, messages, errors)
-        execution_records.append(execution_record)
-        if execution_record.status == "成功":
-            succeeded += 1
-        else:
-            failed += 1
 
-    return TimeShiftExecutionResult(
-        total=len(request.paths),
-        succeeded=succeeded,
-        failed=failed,
-        skipped=skipped,
-        records=tuple(execution_records),
+def apply_changes(row):
+    path = row.target or row.path
+    changes = {
+        c.field: c.after
+        for c in row.changes
+        if c.field in TAGS and c.state == State.READY
+    }
+    copied = row.copied
+    error = ""
+    if changes or (row.target and not copied):
+        try:
+            photo_time.write_photo(path if copied else row.path, path, changes)
+            copied = bool(row.target)
+        except Exception as exc:
+            error = str(exc)
+    results = []
+    for c in row.changes:
+        if c.state != State.READY:
+            results.append(c)
+            continue
+        try:
+            if error and (c.field in TAGS or (row.target and not copied)):
+                raise OSError(error)
+            if c.field == "modified":
+                photo_time.set_modified_time(path, c.after)
+            if c.field == "created":
+                photo_time.set_created_time(path, c.after)
+            results.append(replace(c, state=State.OK))
+        except Exception as exc:
+            results.append(
+                replace(c, state=State.FAILED, reason=f"{NAMES[c.field]}失败：{exc}")
+            )
+    states = {c.state for c in results}
+    state = (
+        State.FAILED
+        if State.OK not in states
+        else State.OK
+        if len(states) == 1
+        else State.PARTIAL
+    )
+    return replace(
+        row,
+        copied=copied,
+        changes=tuple(results),
+        state=state,
+        message=" · ".join(c.reason for c in results if c.reason),
     )
 
 
-def _build_preview_record(
-    path: Path, request: TimeShiftRequest
-) -> TimeShiftPreviewRecord:
-    try:
-        timestamps = read_photo_timestamps(path)
-    except Exception as exc:
-        return TimeShiftPreviewRecord(
-            path=path,
-            name=path.name,
-            before_created_at=None,
-            after_created_at=None,
-            before_modified_at=None,
-            after_modified_at=None,
-            before_taken_at=None,
-            after_taken_at=None,
-            status="不可执行",
-            message=f"无法读取文件时间信息：{exc}",
+def execute_time_shift(plan, progress=None):
+    return execute(plan, apply_changes, progress)
+
+
+def retry_time(plan):
+    records = []
+    for row in plan.records:
+        if row.state not in (State.FAILED, State.PENDING, State.PARTIAL):
+            continue
+        todo = tuple(
+            replace(c, state=State.READY, reason="")
+            for c in row.changes
+            if c.state in (State.FAILED, State.READY)
         )
-
-    messages: list[str] = []
-    executable = False
-
-    before_created_at = timestamps.created_at
-    after_created_at: datetime | None = None
-    if request.update_created_at:
-        if before_created_at is None:
-            messages.append("无可读取的创建时间")
-        elif supports_created_time_write():
-            after_created_at = before_created_at + request.offset
-            executable = True
-        else:
-            messages.append("当前平台暂不支持写入创建时间")
-
-    before_modified_at = timestamps.modified_at
-    after_modified_at: datetime | None = None
-    if request.update_modified_at:
-        after_modified_at = before_modified_at + request.offset
-        executable = True
-
-    before_taken_at = timestamps.taken_at
-    after_taken_at: datetime | None = None
-    if request.update_taken_at:
-        if before_taken_at is None:
-            messages.append("无 EXIF 拍摄时间")
-        elif supports_taken_time_write(path):
-            after_taken_at = before_taken_at + request.offset
-            executable = True
-        else:
-            messages.append("当前文件格式暂不支持写入 EXIF 拍摄时间")
-
-    status = "待执行" if executable else "不可执行"
-    message = "；".join(messages) if messages else "可按当前偏移执行时间修改。"
-    return TimeShiftPreviewRecord(
-        path=path,
-        name=path.name,
-        before_created_at=before_created_at,
-        after_created_at=after_created_at,
-        before_modified_at=before_modified_at,
-        after_modified_at=after_modified_at,
-        before_taken_at=before_taken_at,
-        after_taken_at=after_taken_at,
-        status=status,
-        message=message,
-    )
-
-
-def _build_execution_record(
-    path: Path,
-    messages: list[str],
-    errors: list[str],
-) -> TimeShiftExecutionRecord:
-    if errors and messages:
-        return TimeShiftExecutionRecord(
-            path=path,
-            status="部分成功",
-            message="；".join(messages + errors),
-        )
-    if errors:
-        return TimeShiftExecutionRecord(
-            path=path,
-            status="失败",
-            message="；".join(errors),
-        )
-    return TimeShiftExecutionRecord(
-        path=path,
-        status="成功",
-        message="；".join(messages) or "已按预览结果完成写入。",
-    )
-
-
-def _apply_time_update(
-    *,
-    should_update: bool,
-    value: datetime | None,
-    path: Path,
-    success_message: str,
-    failure_prefix: str,
-    writer,
-    messages: list[str],
-    errors: list[str],
-) -> None:
-    if not should_update or value is None:
-        return
-
-    try:
-        writer(path, value)
-        messages.append(success_message)
-    except Exception as exc:  # pragma: no cover
-        errors.append(f"{failure_prefix}：{exc}")
+        if todo:
+            records.append(replace(row, state=State.READY, changes=todo, message=""))
+    return replace(plan, records=tuple(records), finished=False)

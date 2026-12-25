@@ -123,5 +123,9 @@ def test_replaced_file(photos):
         )
     )
     (source / "a.ARW").write_bytes(b"replacement")
-    assert execute_cleanup(p).failed == 1
+    from src.services.batch import retry
+
+    result = execute_cleanup(p)
+    assert result.records[0].status == "待核对"
+    assert not retry(result).process_count
     assert (source / "a.ARW").exists()

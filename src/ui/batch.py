@@ -18,7 +18,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from src.models.batch import LABEL, RETRY
+from src.models.batch import LABEL
 from src.services.batch import Progress, retry, totals
 from src.ui import dialogs
 from src.ui.table import Records, ViewFilter
@@ -158,12 +158,7 @@ class BatchPage(QWidget):
         self.stop.setEnabled(busy)
         self.export.setEnabled(bool(p and not busy))
         self.retry.setEnabled(
-            bool(
-                p
-                and p.finished
-                and not busy
-                and any(r.state in RETRY for r in p.records)
-            )
+            bool(p and p.finished and not busy and any(r.retryable for r in p.records))
         )
         for b in self.bulk:
             b.setEnabled(bool(p and not self.model.locked))
