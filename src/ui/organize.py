@@ -1,6 +1,11 @@
 from PyQt6.QtWidgets import QCheckBox, QLabel, QLineEdit, QSpinBox
 
-from src.tasks.organize import RenameRequest, rename_preview
+from src.tasks.organize import (
+    ArchiveRequest,
+    RenameRequest,
+    archive_preview,
+    rename_preview,
+)
 from src.ui.batch import directory, line
 from src.ui.moves import MovesPage
 
@@ -52,3 +57,26 @@ class RenamePage(MovesPage):
         cols = super().columns(p)
         cols.insert(2, ("新文件名", lambda r: r.target.name))
         return cols
+
+
+class ArchivePage(MovesPage):
+    compute = staticmethod(archive_preview)
+    action = "按拍摄日期归档"
+
+    def __init__(self):
+        super().__init__()
+        self.source = self.folder("照片目录")
+        self.destination = self.folder("归档目录")
+        self.recursive = QCheckBox("包含子目录")
+        self.recursive.toggled.connect(self.clear)
+        self.form.addRow(self.recursive)
+        self.warning.setText(
+            "按拍摄时间移到 年/月/日 目录，缺失日期保留待核对，旁车文件留在原位。"
+        )
+
+    def request(self):
+        return ArchiveRequest(
+            directory(self.source),
+            directory(self.destination),
+            self.recursive.isChecked(),
+        )

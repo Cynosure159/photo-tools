@@ -58,3 +58,44 @@ def rename_preview(request, progress=None):
             MoveRow(path=path, target=target, identity=identity(path), message="重命名")
         )
     return destination_plan(request, rows)
+
+
+@dataclass(frozen=True)
+class ArchiveRequest:
+    source: Path
+    destination: Path
+    recursive: bool = False
+
+
+def archive_preview(request, progress=None):
+    from src.infrastructure.photo_time import camera_metadata, read_photo_timestamps
+    from src.services.moves import check_location
+
+    progress = progress or Progress()
+    check_location(request.destination, request.source)
+    paths = [
+        p
+        for p in files(request.source, progress, request.recursive)
+        if is_supported_photo(p)
+    ]
+    metadata = camera_metadata(paths, progress)
+    rows = []
+    for i, path in enumerate(paths, 1):
+        progress.scan(i, path)
+        try:
+            stamp = identity(path)
+            info = read_photo_timestamps(path, external=metadata.get(path))
+            if not info.taken_at:
+                raise ValueError(info.error or "缺少拍摄时间")
+            date = info.taken_at.strftime("%Y/%m/%d")
+            target = request.destination / date / path.name
+            row = MoveRow(
+                path=path,
+                target=target,
+                identity=stamp,
+                message=f"拍摄于 {info.taken_at}",
+            )
+        except (ValueError, OSError) as exc:
+            row = MoveRow(path=path, state=State.REVIEW, identity=(), message=str(exc))
+        rows.append(row)
+    return destination_plan(request, rows)
