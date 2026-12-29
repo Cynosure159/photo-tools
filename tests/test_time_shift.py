@@ -32,12 +32,12 @@ def test_preview_computes_modified_and_taken_offsets(tmp_path: Path) -> None:
 
     preview = generate_preview(request)
 
-    assert len(preview) == 1
-    assert preview[0].status == "待执行"
-    assert preview[0].after_modified_at == (
+    assert len(preview.records) == 1
+    assert preview.records[0].status == "待执行"
+    assert preview.records[0].value("modified", True) == (
         original_modified_at + timedelta(days=1, hours=2, seconds=30)
     )
-    assert preview[0].after_taken_at == (
+    assert preview.records[0].value("taken", True) == (
         original_taken_at + timedelta(days=1, hours=2, seconds=30)
     )
 
@@ -56,7 +56,7 @@ def test_execute_updates_modified_and_taken_times(tmp_path: Path) -> None:
     )
 
     preview = generate_preview(request)
-    result = execute_time_shift(request, preview)
+    result = execute_time_shift(preview)
     timestamps = read_photo_timestamps(image_path)
 
     assert result.succeeded == 1
@@ -81,7 +81,7 @@ def test_build_request_preserves_day_offset_components(tmp_path: Path) -> None:
 
     preview = generate_preview(request)
 
-    assert preview[0].after_taken_at == original_taken_at + offset
+    assert preview.records[0].value("taken", True) == original_taken_at + offset
 
 
 def test_execute_reports_writer_failure_without_aborting_batch(
@@ -109,7 +109,7 @@ def test_execute_reports_writer_failure_without_aborting_batch(
     writer = Mock(side_effect=[PermissionError("只读文件"), None])
     monkeypatch.setattr("src.tasks.time_shift.photo_time.set_modified_time", writer)
 
-    result = execute_time_shift(request, preview)
+    result = execute_time_shift(preview)
 
     assert result.total == 2
     assert result.succeeded == 1

@@ -1,166 +1,213 @@
-from __future__ import annotations
-
-from pathlib import Path
+from collections import defaultdict
+from dataclasses import replace
 
 from send2trash import send2trash
 
-from src.infrastructure.photo_time import scan_photo_files
-from src.models.raw_cleanup import (
-    RawCleanupExecutionRecord,
-    RawCleanupExecutionResult,
-    RawCleanupPreview,
-    RawCleanupPreviewRecord,
-    RawCleanupRequest,
-)
-
-DELETE_MODE_LABELS = {
-    "trash": "移动到回收站",
-    "permanent": "永久删除",
-}
+from src.infrastructure.formats import is_supported_photo
+from src.infrastructure.scan import files, identity
+from src.models.batch import State
+from src.models.raw_cleanup import MODES, CleanupPlan, CleanupRow, RawCleanupRequest
+from src.services.batch import Progress, execute
+from src.services.moves import batch_name, check_location, execute_moves, nested
 
 
 def build_raw_cleanup_request(
-    *, selected_dir: Path, source_dir: Path, delete_mode: str
-) -> RawCleanupRequest:
-    return RawCleanupRequest(
-        selected_dir=selected_dir,
-        source_dir=source_dir,
-        delete_mode=delete_mode,
-    )
-
-
-def generate_cleanup_preview(request: RawCleanupRequest) -> RawCleanupPreview:
-    selected_files = scan_photo_files(request.selected_dir)
-    source_files = scan_photo_files(request.source_dir)
-    selected_stems = _build_selected_stems(selected_files)
-    records = tuple(
-        _build_preview_record(
-            path=path,
-            selected_stems=selected_stems,
-            delete_mode=request.delete_mode,
-        )
-        for path in source_files
-    )
-    keep_count = _count_matched_records(records)
-    process_count = len(records) - keep_count
-
-    return RawCleanupPreview(
-        selected_count=len(selected_files),
-        source_count=len(source_files),
-        keep_count=keep_count,
-        process_count=process_count,
-        records=records,
-    )
-
-
-def execute_cleanup(
-    request: RawCleanupRequest,
-    preview: RawCleanupPreview,
-    paths_to_process: set[Path] | None = None,
-) -> RawCleanupExecutionResult:
-    execution_records: list[RawCleanupExecutionRecord] = []
-    kept = 0
-    processed = 0
-    succeeded = 0
-    failed = 0
-
-    for record in preview.records:
-        if record.matched:
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="保留",
-                    message=record.message,
-                )
-            )
-            kept += 1
-            continue
-
-        if paths_to_process is not None and record.path not in paths_to_process:
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="排除",
-                    message="用户从本次执行中排除了该文件。",
-                )
-            )
-            continue
-
-        processed += 1
-        try:
-            _delete_path(record.path, request.delete_mode)
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="成功",
-                    message=f"已{record.planned_action}。",
-                )
-            )
-            succeeded += 1
-        except Exception as exc:  # pragma: no cover
-            execution_records.append(
-                RawCleanupExecutionRecord(
-                    path=record.path,
-                    status="失败",
-                    message=f"{record.planned_action}失败：{exc}",
-                )
-            )
-            failed += 1
-
-    return RawCleanupExecutionResult(
-        total=len(preview.records),
-        kept=kept,
-        processed=processed,
-        succeeded=succeeded,
-        failed=failed,
-        records=tuple(execution_records),
-    )
-
-
-def _build_preview_message(path: Path, matched: bool) -> str:
-    if matched:
-        return f"文件名主体 {path.stem} 已在成片目录中匹配。"
-    return f"文件名主体 {path.stem} 未在成片目录中匹配。"
-
-
-def _build_preview_record(
     *,
-    path: Path,
-    selected_stems: set[str],
-    delete_mode: str,
-) -> RawCleanupPreviewRecord:
-    matched = path.stem.casefold() in selected_stems
-    planned_action = "保留" if matched else _delete_action_label(delete_mode)
-    return RawCleanupPreviewRecord(
-        path=path,
-        name=path.name,
-        stem=path.stem,
-        matched=matched,
-        planned_action=planned_action,
-        message=_build_preview_message(path, matched),
+    selected_dir,
+    source_dir,
+    delete_mode,
+    recursive=False,
+    suffix="",
+    paired=False,
+    review=None,
+    with_xmp=False,
+):
+    selected_dir, source_dir = selected_dir.resolve(), source_dir.resolve()
+    if delete_mode not in MODES or source_dir.is_relative_to(selected_dir):
+        raise ValueError("请选择独立的成片和原片目录及有效的清理方式")
+    return RawCleanupRequest(
+        selected_dir,
+        source_dir,
+        delete_mode,
+        recursive,
+        suffix,
+        paired,
+        review,
+        with_xmp and delete_mode == "review",
     )
 
 
-def _build_selected_stems(paths: list[Path]) -> set[str]:
-    return {path.stem.casefold() for path in paths}
+def exports(request, progress):
+    paths = files(request.selected_dir, progress, request.recursive)
+    return tuple(p for p in paths if is_supported_photo(p)), tuple(
+        p for p in paths if not is_supported_photo(p)
+    )
 
 
-def _count_matched_records(records: tuple[RawCleanupPreviewRecord, ...]) -> int:
-    return sum(record.matched for record in records)
+def key(path, suffix=""):
+    stem = path.stem
+    return stem.casefold().removesuffix(suffix.casefold())
 
 
-def _delete_action_label(delete_mode: str) -> str:
-    try:
-        return DELETE_MODE_LABELS[delete_mode]
-    except KeyError as exc:
-        raise ValueError(f"不支持的删除模式：{delete_mode}") from exc
+def conversions(selected, stems, suffix):
+    return [
+        (p, key(p, suffix), key(p, suffix) in stems and key(p) not in stems)
+        for p in selected
+        if key(p) != key(p, suffix)
+    ]
 
 
-def _delete_path(path: Path, delete_mode: str) -> None:
-    if delete_mode == "trash":
-        send2trash(str(path))
-        return
-    if delete_mode == "permanent":
-        path.unlink()
-        return
-    raise ValueError(f"不支持的删除模式：{delete_mode}")
+def generate_cleanup_preview(request, progress=None):
+    progress = progress or Progress()
+    if nested(request.selected_dir, request.source_dir):
+        raise ValueError("成片和原片目录相同")
+    root = None
+    if request.delete_mode == "review":
+        check_location(request.review, request.source_dir, request.selected_dir)
+        root = request.review / batch_name()
+    selected, unknown = exports(request, progress)
+    all_files = files(
+        request.source_dir, progress, request.recursive, [request.selected_dir]
+    )
+    sources = defaultdict(list)
+    sidecars = defaultdict(list)
+    specific = defaultdict(list)
+    for p in all_files:
+        if is_supported_photo(p):
+            sources[key(p)].append(p)
+        elif p.suffix.lower() == ".xmp":
+            if is_supported_photo(p.with_suffix("")):
+                specific[p.parent, key(p)].append(p)
+            else:
+                sidecars[p.parent, key(p)].append(p)
+    matches = defaultdict(list)
+    ambiguous = set()
+    missing = []
+    for p in selected:
+        group = sources.get(key(p, request.suffix), [])
+        if not group:
+            missing.append(p)
+        if request.paired and request.recursive:
+            relative = p.parent.relative_to(request.selected_dir)
+            group = [
+                x for x in group if x.parent.relative_to(request.source_dir) == relative
+            ] or group
+        if len({x.parent for x in group}) > 1:
+            ambiguous.update(group)
+        for x in group:
+            matches[x].append(p)
+    uncertain = {k for p in unknown for k in (key(p), key(p, request.suffix))}
+    original = {key(p) for p in selected if key(p) != key(p, request.suffix)}
+    block = ""
+    if not selected:
+        block = "无可识别成片，禁止清理"
+    elif len(missing) == len(selected):
+        block = "零匹配，请检查目录、改名规则和子目录"
+    rows = []
+    for path in all_files:
+        if not is_supported_photo(path):
+            continue
+        progress.scan(len(rows) + 1, path)
+        stem = key(path)
+        paired = tuple(matches[path])
+        if paired:
+            state = State.KEEP
+            message = "同名或后缀匹配"
+            if path in ambiguous:
+                state = State.REVIEW
+                message = "跨目录同名，全部保留待核对"
+        elif stem in uncertain:
+            state, message = State.REVIEW, "同名成片格式未知"
+        elif stem in original:
+            state, message = State.REVIEW, "转换前同名"
+        elif block:
+            state, message = State.REVIEW, block
+        else:
+            state, message = State.READY, "未匹配"
+        stamp = identity(path)
+        rows.append(
+            CleanupRow(
+                path=path,
+                state=state,
+                message=message,
+                matches=paired,
+                mode=request.delete_mode,
+                target=root / path.relative_to(request.source_dir) if root else None,
+                size=stamp[-1],
+                identity=stamp,
+                sidecars=tuple(
+                    sidecars[path.parent, stem]
+                    + specific[path.parent, path.name.casefold()]
+                ),
+            )
+        )
+    if root and request.with_xmp:
+        linked = defaultdict(list)
+        for row in rows:
+            for sidecar in row.sidecars:
+                linked[sidecar].append(row.path)
+        for path, related in linked.items():
+            stamp = identity(path)
+            rows.append(
+                CleanupRow(
+                    path=path,
+                    identity=stamp,
+                    mode="review",
+                    related=tuple(related),
+                    message="跟随整组移动",
+                    size=stamp[-1],
+                    target=root / path.relative_to(request.source_dir),
+                )
+            )
+    return CleanupPlan(
+        journal=root / "moves.jsonl" if root else None,
+        request=request,
+        records=tuple(rows),
+        source_stems=frozenset(sources),
+        candidates=tuple((r.path, r.matches) for r in rows if r.matches),
+        exports=selected,
+        unknown=unknown,
+        missing=tuple(missing),
+        notice=block,
+    ).select(set(), False)
+
+
+def execute_cleanup(plan, progress=None):
+    progress = progress or Progress()
+    if plan.process_count and exports(plan.request, Progress(progress.emit)) != (
+        plan.exports,
+        plan.unknown,
+    ):
+        raise ValueError("成片已变化，请重新预览并确认")
+
+    if plan.journal:
+        remaining = {}
+
+        def check(row):
+            if not row.related:
+                return
+            parent = row.path.parent
+            if parent not in remaining:
+                remaining[parent] = {
+                    s
+                    for p in parent.iterdir()
+                    if is_supported_photo(p)
+                    for s in (key(p), p.name.casefold())
+                }
+            if key(row.path) in remaining[parent]:
+                return "关联原片仍在原位置，保留旁车"
+
+        return execute_moves(plan, progress, check)
+
+    def remove(row):
+        if identity(row.path) != row.identity:
+            return replace(row, state=State.REVIEW, message="原片已变化，请重新预览")
+        if row.mode == "trash":
+            send2trash(str(row.path))
+        elif row.mode == "permanent":
+            row.path.unlink()
+        else:
+            raise ValueError("未知操作")
+        return replace(row, state=State.OK, message=MODES[row.mode])
+
+    return execute(plan, remove, progress)

@@ -5,6 +5,8 @@ import os
 import platform
 import subprocess
 import sys
+import tarfile
+import tempfile
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +97,15 @@ def data_args() -> list[str]:
     return ["--add-data", f"{source}{os.pathsep}assets/icons"]
 
 
+def archive_macos_app(bundle: Path, unpack_dir: Path) -> Path:
+    archive = bundle.with_suffix(".app.tar.gz")
+    with tarfile.open(archive, "w:gz") as output:
+        output.add(bundle, arcname=bundle.name)
+    with tarfile.open(archive, "r:gz") as saved:
+        saved.extractall(unpack_dir, filter="data")
+    return unpack_dir / bundle.name / "Contents" / "MacOS" / APP_NAME
+
+
 def main() -> int:
     args = parse_args()
     validate_target(args.target_platform, args.target_arch)
@@ -128,7 +139,19 @@ def main() -> int:
         env=environment,
         check=False,
     )
-    return completed.returncode
+    if completed.returncode:
+        return completed.returncode
+    environment["QT_QPA_PLATFORM"] = "offscreen"
+    with tempfile.TemporaryDirectory() as folder:
+        executable = (
+            archive_macos_app(dist_dir / "photo-tools.app", Path(folder))
+            if args.target_platform == "macos"
+            else dist_dir / APP_NAME / "photo-tools.exe"
+        )
+        smoke = subprocess.run(
+            [str(executable), "--smoke-test"], cwd=folder, env=environment, timeout=60
+        )
+    return smoke.returncode
 
 
 if __name__ == "__main__":

@@ -53,6 +53,10 @@ def main() -> int:
     window = MainWindow()
     window.setWindowIcon(app.windowIcon())
     window.show()
+    if "--smoke-test" in sys.argv:
+        from src.app.smoke import smoke
+
+        return smoke(window)
     return app.exec()
 
 
